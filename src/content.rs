@@ -80,14 +80,12 @@ pub const USER_AT_HOST: &str = "matej@norlab";
 pub const EMAIL: &str = "matej.boxan@norlab.ulaval.ca";
 
 /// Short introduction on the About page.
-/// NOTE: assembled from facts in the CV; feel free to rewrite in your own voice.
 pub const BIO: &[&str] = &[
-    "PhD student in Computer Science at Norlab, Université Laval. I work on \
-     field robotics: perception and navigation for robots that have to keep \
-     working through every season, from deep snow in subarctic forests to \
-     10-metre-deep glacier moulins.",
-    "95 days of field deployments since 2022, from a Hydro-Québec electrical \
-     substation to the Athabasca Glacier with NASA JPL.",
+    "PhD student in Computer Science at Norlab, Université Laval. My main focus is on \
+     perception and navigation for robots that have to keep \
+     working outside laboratory settings, in mud, snow, rain and throughout seasons.",
+    "Since 2022 I counted 95 days of field deployments, from a Hydro-Québec substation \
+    to a joint deployment with NASA JPL on the Athabasca Glacier in Alberta.",
 ];
 
 pub const FACTS: &[Fact] = &[
