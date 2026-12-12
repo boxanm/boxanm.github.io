@@ -1,0 +1,5 @@
+/target
+/dist
+.DS_Store
+# Source CV contains the phone number; keep it out of any repo that might be published.
+CV.pdf

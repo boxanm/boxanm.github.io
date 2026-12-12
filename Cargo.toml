@@ -1,0 +1,55 @@
+[package]
+name = "personal_website"
+version = "0.1.0"
+edition = "2024"
+description = "Terminal-style personal website of Matěj Boxan, built with Ratzilla + Ratatui"
+publish = false
+
+[dependencies]
+ratzilla = "0.3.1"
+tachyonfx = { version = "0.25", default-features = false, features = ["std", "wasm"] }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+unicode-width = "0.2"
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Document",
+    "Element",
+    "Event",
+    "HtmlElement",
+    "HtmlCanvasElement",
+    "CssStyleDeclaration",
+    "KeyboardEvent",
+    "WheelEvent",
+    "TouchEvent",
+    "TouchList",
+    "Touch",
+    "MediaQueryList",
+    "Performance",
+    "Location",
+    "History",
+    "HashChangeEvent",
+    "Storage",
+    "AddEventListenerOptions",
+    "HtmlImageElement",
+    "DomRect",
+    "Navigator",
+] }
+
+[build-dependencies]
+# Gallery pipeline (build.rs): decode, resize, encode AVIF + JPEG.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "avif", "rayon"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+# The build script resizes and encodes photos; unoptimised that is ~50x slower.
+[profile.dev.build-override]
+opt-level = 3
+
+[profile.release.build-override]
+opt-level = 3

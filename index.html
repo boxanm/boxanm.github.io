@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Matěj Boxan · field robotics</title>
+    <meta
+      name="description"
+      content="Matěj Boxan, PhD student at Norlab, Université Laval. Field robotics, perception and navigation in multi-season conditions."
+    />
+    <meta name="theme-color" content="#2e3440" />
+    <meta property="og:title" content="Matěj Boxan · field robotics" />
+    <meta
+      property="og:description"
+      content="PhD student at Norlab, Université Laval: perception and navigation for robots in every season."
+    />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='18' fill='%232e3440'/><text x='50' y='72' font-size='64' text-anchor='middle' fill='%2388c0d0'>❄</text></svg>"
+    />
+    <script>
+      // Pick the page background before the app loads, so light-mode visitors
+      // don't see a dark flash. Mirrors the theme choice in src/main.rs.
+      try {
+        const saved = localStorage.getItem("theme");
+        const light = saved
+          ? saved === "whiteout"
+          : matchMedia("(prefers-color-scheme: light)").matches;
+        if (light) document.documentElement.classList.add("light");
+      } catch (_) {}
+    </script>
+    <link
+      data-trunk
+      rel="rust"
+      data-wasm-opt="z"
+      data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue"
+    />
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background-color: #2e3440;
+      }
+      html.light,
+      html.light body {
+        background-color: #f3f5f8;
+      }
+      body {
+        height: 100dvh;
+        /* A little breathing room around the terminal, like a window's padding. */
+        padding: 6px;
+        box-sizing: border-box;
+      }
+      @media (max-width: 600px) {
+        body {
+          padding: 2px;
+        }
+      }
+      /* The canvas is sized to a whole number of cells by the app and centred
+         here, so the gap around it takes the page (theme) background. */
+      #term {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        flex: none;
+        outline: none;
+        /* Let the app handle touch scrolling instead of the browser. */
+        touch-action: none;
+      }
+      /* Gallery: real photos layered over the canvas, exactly on the cells
+         where the terminal draws their character-art previews (src/overlay.rs).
+         Transparent until loaded and the preview has rendered, then they
+         cross-fade in. */
+      #photos {
+        position: absolute;
+        opacity: 0;
+        overflow: hidden;
+        pointer-events: none;
+      }
+      #photos picture {
+        position: absolute;
+        display: block;
+        visibility: hidden;
+        opacity: 0;
+      }
+      #photos picture.ready {
+        opacity: 1;
+        /* --fade is set by the app: gallery::FADE_MS, 0 in the viewer. */
+        animation: photo-in var(--fade, 600ms) ease-in-out;
+      }
+      #photos img {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
+      @keyframes photo-in {
+        from {
+          opacity: 0;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #photos picture.ready {
+          animation: none;
+        }
+      }
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+      }
+      noscript {
+        display: block;
+        color: #eceff4;
+        font: 16px/1.5 ui-monospace, Menlo, Consolas, monospace;
+        padding: 2rem;
+      }
+      noscript a {
+        color: #88c0d0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="term"></div>
+    <!-- The site is drawn on a canvas; this summary is for screen readers and search engines. -->
+    <div class="sr-only">
+      <h1>Matěj Boxan</h1>
+      <p>
+        PhD student in Computer Science at Norlab, Université Laval, Quebec City. Research: field
+        robotics, perception, navigation, multi-season conditions, radar odometry.
+      </p>
+      <p>Contact: <a href="mailto:matej.boxan@norlab.ulaval.ca">matej.boxan@norlab.ulaval.ca</a></p>
+    </div>
+    <noscript>
+      <h1>Matěj Boxan</h1>
+      <p>PhD student in Computer Science at Norlab, Université Laval.</p>
+      <p>This site is a terminal UI that needs JavaScript and WebGL2.</p>
+      <p>Contact: <a href="mailto:matej.boxan@norlab.ulaval.ca">matej.boxan@norlab.ulaval.ca</a></p>
+    </noscript>
+  </body>
+</html>

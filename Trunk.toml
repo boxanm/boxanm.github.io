@@ -1,0 +1,14 @@
+[build]
+target = "index.html"
+dist = "dist"
+# Relative asset paths, so dist/ can be served from any sub-folder.
+public_url = "./"
+
+# Copy the gallery's web-sized photos (made by build.rs) into dist/gallery/.
+[[hooks]]
+stage = "post_build"
+command = "sh"
+command_arguments = [
+  "-c",
+  "src=\"$TRUNK_SOURCE_DIR/target/web-gallery\"; dst=\"$TRUNK_STAGING_DIR/gallery\"; if [ -d \"$src\" ]; then mkdir -p \"$dst\" && find \"$src\" -maxdepth 1 -type f ! -name '.*' -exec cp {} \"$dst/\" \\; ; fi",
+]
