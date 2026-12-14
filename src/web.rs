@@ -208,26 +208,33 @@ pub fn install_input(app: Rc<RefCell<App>>) {
         a.borrow_mut().on_wheel(e.delta_y() * scale);
     });
 
+    // Touch: the event's own time stamp (same clock as `now_ms`) measures
+    // the flick speed for momentum scrolling.
     let a = app.clone();
     listen("touchstart", move |e: TouchEvent| {
         if let Some(t) = e.touches().get(0) {
             a.borrow_mut()
-                .on_touch_start(t.client_x() as f64, t.client_y() as f64);
+                .on_touch_start(t.client_x() as f64, t.client_y() as f64, e.time_stamp());
         }
     });
     let a = app.clone();
     listen("touchmove", move |e: TouchEvent| {
         if let Some(t) = e.touches().get(0) {
-            a.borrow_mut().on_touch_move(t.client_y() as f64);
+            a.borrow_mut()
+                .on_touch_move(t.client_y() as f64, e.time_stamp());
         }
     });
     let a = app.clone();
     listen("touchend", move |e: TouchEvent| {
         let mut app = a.borrow_mut();
         match e.changed_touches().get(0) {
-            Some(t) => app.on_touch_end(t.client_x() as f64, t.client_y() as f64),
-            None => app.touch_y = None,
+            Some(t) => app.on_touch_end(t.client_x() as f64, t.client_y() as f64, e.time_stamp()),
+            None => app.on_touch_cancel(),
         }
+    });
+    let a = app.clone();
+    listen("touchcancel", move |_: TouchEvent| {
+        a.borrow_mut().on_touch_cancel()
     });
 
     // Editing the hash by hand (or following an in-page link) switches tabs.

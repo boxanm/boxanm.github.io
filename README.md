@@ -10,6 +10,8 @@ WebGL2 backend. Animations use [tachyonfx](https://github.com/ratatui/tachyonfx)
   snowman at the bottom right), **publications** and **gallery**
   (field-deployment photos with a full-size viewer).
 - Keyboard (vim-style), mouse and touch navigation. Links are clickable.
+  Touch scrolling follows the finger and glides on after a flick, slowing
+  down like a native scroll view; a tap stops the glide.
 - A dark (☾ **nord**) and a light (☼ **whiteout**) theme. Switch with `t` or by
   clicking ☾/☼ in the title bar. First-time visitors get their system's
   light/dark setting. Gentle snowfall can be toggled. Both choices are
@@ -140,6 +142,7 @@ The tests cover:
 - key handling
 - scrolling
 - the snow particles
+- touch scrolling: following the finger, the glide after a flick
 - the snowman placement
 - the gallery: every photo has a caption, variant choice per screen density
   and connection, when photos are fetched, the character-art preview, the
@@ -157,6 +160,7 @@ src/
   theme.rs           dark (nord) and light (whiteout) themes
   snow.rs            snowfall particles (only fall into empty space)
   web.rs             browser glue: listeners, links, localStorage, canvas sizing
+  kinetic.rs         momentum (kinetic) touch scrolling
   ui/mod.rs          window chrome, tab bar, status line, help, effects
   ui/doc.rs          pre-wrapped scrollable documents with clickable regions
   gallery.rs         photo data (from build.rs), which size to load and when,

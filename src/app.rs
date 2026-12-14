@@ -10,6 +10,7 @@ use tachyonfx::Effect;
 
 use crate::{
     gallery::{self, PhotoSlot},
+    kinetic::Kinetic,
     snow::Snow,
     theme::{THEMES, Theme},
 };
@@ -100,9 +101,17 @@ pub struct App {
     pub hover: Option<(u16, u16)>,
     pub pointer_shown: bool,
     pub wheel_acc: f64,
+    /// Finger y at which the touch scroll position was last anchored.
     pub touch_y: Option<f64>,
     /// Where the current touch started (for swipes in the viewer).
     pub touch_start: Option<(f64, f64)>,
+    /// Momentum after a flick.
+    pub kinetic: Kinetic,
+    /// Glide distance not yet scrolled (less than one row), in px.
+    pub glide_px: f64,
+    /// The current touch stopped a glide, so the click that the browser
+    /// sends for it must not also open or select anything.
+    pub swallow_click: bool,
 
     // ── animation ──
     pub snow: Snow,
@@ -141,6 +150,9 @@ impl App {
             wheel_acc: 0.0,
             touch_y: None,
             touch_start: None,
+            kinetic: Kinetic::default(),
+            glide_px: 0.0,
+            swallow_click: false,
             snow: Snow::new(0x5EED_CAFE),
             boot_fx: None,
             tab_fx: None,
@@ -178,6 +190,7 @@ impl App {
         let tab = tab % TAB_COUNT;
         self.viewer = None;
         if tab != self.tab {
+            self.stop_glide();
             self.pending_tab_fx = Some(if tab > self.tab { 1 } else { -1 });
             // The reveal plays only on the first visit to a page: leaving it
             // marks all of its photos as seen, even those not scrolled to.
@@ -238,6 +251,7 @@ impl App {
             if let Some(reveal) = self.photo_reveal.get_mut(i) {
                 *reveal = Some(f32::INFINITY);
             }
+            self.stop_glide();
             self.viewer = Some(i);
             self.selected[GALLERY_TAB] = i;
             // Keep the grid underneath in step, for when the viewer closes.
@@ -300,8 +314,9 @@ impl App {
     /// Handles a key press. Returns whether the key was used (so the browser
     /// default can be suppressed) and an optional side effect.
     pub fn on_key(&mut self, key: &KeyEvent) -> (bool, Option<Cmd>) {
-        // Any key skips the boot animation.
+        // Any key skips the boot animation and stops a touch glide.
         self.boot_fx = None;
+        self.stop_glide();
 
         if self.help {
             return match key.code {
@@ -409,6 +424,9 @@ impl App {
             MouseEventKind::SingleClick(MouseButton::Left) => {
                 self.boot_fx = None;
                 self.hover = Some((ev.col, ev.row));
+                if std::mem::take(&mut self.swallow_click) {
+                    return None; // the tap that stopped a glide
+                }
                 match self.hit_at(ev.col, ev.row) {
                     Some(action) => {
                         // Clicking inside the help popup only closes it via its own hits.
@@ -431,6 +449,7 @@ impl App {
         if self.viewer.is_some() {
             return;
         }
+        self.stop_glide();
         self.wheel_acc += delta_px;
         let rows = (self.wheel_acc / PX_PER_ROW).trunc();
         if rows != 0.0 {
@@ -439,38 +458,91 @@ impl App {
         }
     }
 
-    pub fn on_touch_start(&mut self, x: f64, y: f64) {
+    /// Height of one row in CSS px: touch scrolling moves the page one row
+    /// per row the finger travels, so the text stays under the finger.
+    fn row_px(&self) -> f64 {
+        match self.cell_px.1 as f64 {
+            h if h > 0.0 => h,
+            _ => 18.0,
+        }
+    }
+
+    /// A finger touches the screen at `x`, `y` (CSS px) at time `t_ms`.
+    pub fn on_touch_start(&mut self, x: f64, y: f64, t_ms: f64) {
+        // Like a native scroll view, a tap on a gliding page only stops it.
+        self.swallow_click = self.kinetic.press(t_ms, y);
+        self.glide_px = 0.0;
         self.touch_y = Some(y);
         self.touch_start = Some((x, y));
     }
 
-    pub fn on_touch_move(&mut self, y: f64) {
-        const PX_PER_ROW: f64 = 18.0;
+    pub fn on_touch_move(&mut self, y: f64, t_ms: f64) {
         if self.viewer.is_some() {
             return;
         }
+        self.kinetic.track(t_ms, y);
         if let Some(prev) = self.touch_y {
-            let rows = ((prev - y) / PX_PER_ROW).trunc();
+            let row = self.row_px();
+            let rows = ((prev - y) / row).trunc();
             if rows != 0.0 {
                 self.scroll_by(rows as isize);
-                self.touch_y = Some(prev - rows * PX_PER_ROW);
+                self.touch_y = Some(prev - rows * row);
             }
         }
     }
 
-    /// End of a touch. In the viewer, a horizontal swipe changes the photo
-    /// and a swipe down closes it.
-    pub fn on_touch_end(&mut self, x: f64, y: f64) {
+    /// End of a touch. A flick makes the page glide on. In the viewer, a
+    /// horizontal swipe changes the photo and a swipe down closes it.
+    pub fn on_touch_end(&mut self, x: f64, y: f64, t_ms: f64) {
         self.touch_y = None;
-        let (Some((sx, sy)), Some(_)) = (self.touch_start.take(), self.viewer) else {
+        let Some((sx, sy)) = self.touch_start.take() else {
             return;
         };
         let (dx, dy) = (x - sx, y - sy);
+        if dx.hypot(dy) > 10.0 {
+            // A drag, not a tap: the browser sends no click for it.
+            self.swallow_click = false;
+        }
+        if self.viewer.is_none() {
+            self.kinetic.release(t_ms);
+            return;
+        }
         if dx.abs() > 40.0 && dx.abs() > 1.5 * dy.abs() {
             self.apply(Action::ViewStep(if dx < 0.0 { 1 } else { -1 }));
         } else if dy > 80.0 && dy > 1.5 * dx.abs() {
             self.viewer = None;
         }
+    }
+
+    /// The browser took the touch over (e.g. for a system gesture).
+    pub fn on_touch_cancel(&mut self) {
+        self.touch_y = None;
+        self.touch_start = None;
+        self.swallow_click = false;
+        self.kinetic.stop();
+    }
+
+    /// Once per frame: advances a glide by `dt_ms`.
+    pub fn tick(&mut self, dt_ms: f64) {
+        if !self.kinetic.gliding() {
+            return;
+        }
+        self.glide_px += self.kinetic.step(dt_ms);
+        let row = self.row_px();
+        let rows = (self.glide_px / row).trunc();
+        if rows != 0.0 {
+            self.glide_px -= rows * row;
+            let before = self.scroll[self.tab];
+            self.scroll_by(rows as isize);
+            if self.scroll[self.tab] == before {
+                self.stop_glide(); // reached the top or the bottom
+            }
+        }
+    }
+
+    fn stop_glide(&mut self) {
+        self.kinetic.stop();
+        self.glide_px = 0.0;
     }
 
     // ───────────────────────────── hit-testing ─────────────────────────────
@@ -673,18 +745,115 @@ mod tests {
     fn swipes_in_the_viewer() {
         let mut app = gallery_app(3);
         app.apply(Action::View(0));
-        app.on_touch_start(300.0, 400.0);
-        app.on_touch_end(150.0, 420.0);
+        app.on_touch_start(300.0, 400.0, 0.0);
+        app.on_touch_end(150.0, 420.0, 100.0);
         assert_eq!(app.viewer, Some(1), "swipe left: next");
-        app.on_touch_start(100.0, 400.0);
-        app.on_touch_end(260.0, 380.0);
+        app.on_touch_start(100.0, 400.0, 0.0);
+        app.on_touch_end(260.0, 380.0, 100.0);
         assert_eq!(app.viewer, Some(0), "swipe right: previous");
-        app.on_touch_start(100.0, 400.0);
-        app.on_touch_end(105.0, 405.0);
+        app.on_touch_start(100.0, 400.0, 0.0);
+        app.on_touch_end(105.0, 405.0, 100.0);
         assert_eq!(app.viewer, Some(0), "a tap is not a swipe");
-        app.on_touch_start(100.0, 300.0);
-        app.on_touch_end(110.0, 450.0);
+        app.on_touch_start(100.0, 300.0, 0.0);
+        app.on_touch_end(110.0, 450.0, 100.0);
         assert_eq!(app.viewer, None, "swipe down: close");
+    }
+
+    /// An app with a long page, 16 px rows, and a flick upwards at
+    /// 2 px/ms (60 Hz touch events) that ends at `t`.
+    fn flicked_app() -> (App, f64) {
+        let mut app = App::new(0, true, true);
+        app.cell_px = (8.0, 16.0);
+        app.max_scroll = 1000;
+        let mut t = 0.0;
+        app.on_touch_start(100.0, 800.0, t);
+        while t < 96.0 {
+            t += 16.0;
+            app.on_touch_move(800.0 - 2.0 * t, t);
+        }
+        app.on_touch_end(100.0, 800.0 - 2.0 * t, t + 4.0);
+        (app, t + 4.0)
+    }
+
+    #[test]
+    fn touch_scrolling_follows_the_finger_row_by_row() {
+        let mut app = App::new(0, true, true);
+        app.cell_px = (8.0, 16.0);
+        app.max_scroll = 50;
+        app.on_touch_start(100.0, 500.0, 0.0);
+        app.on_touch_move(500.0 - 16.0 * 3.0 - 5.0, 300.0);
+        assert_eq!(app.scroll[0], 3, "three rows up: three rows down the page");
+        app.on_touch_move(500.0 - 16.0 * 4.0, 600.0);
+        assert_eq!(app.scroll[0], 4, "the part-row carried over");
+        app.on_touch_move(500.0 - 16.0 * 2.0, 900.0);
+        assert_eq!(app.scroll[0], 2);
+        app.on_touch_end(100.0, 500.0 - 16.0 * 2.0, 1000.0);
+        app.tick(16.0);
+        assert_eq!(app.scroll[0], 2, "a slow drag does not glide");
+    }
+
+    #[test]
+    fn a_flick_keeps_scrolling_after_the_finger_lifts() {
+        let (mut app, _) = flicked_app();
+        let lifted = app.scroll[0];
+        assert_eq!(lifted, (2 * 96) / 16, "followed the finger");
+        let mut per_frame = Vec::new();
+        for _ in 0..200 {
+            let before = app.scroll[0];
+            app.tick(16.0);
+            per_frame.push(app.scroll[0] - before);
+        }
+        let glide = app.scroll[0] - lifted;
+        // About 2 px/ms × 325 ms of 16 px rows.
+        assert!((35..=42).contains(&glide), "glided {glide} rows");
+        assert!(per_frame[0] >= 1, "starts gliding at once");
+        assert_eq!(per_frame[199], 0, "and comes to rest");
+    }
+
+    #[test]
+    fn a_glide_stops_at_the_end_of_the_page() {
+        let (mut app, _) = flicked_app();
+        app.max_scroll = 20;
+        for _ in 0..10 {
+            app.tick(16.0);
+        }
+        assert_eq!(app.scroll[0], 20);
+        assert!(!app.kinetic.gliding());
+    }
+
+    #[test]
+    fn a_tap_on_a_gliding_page_only_stops_it() {
+        let (mut app, t) = flicked_app();
+        app.tick(16.0);
+        app.add_hit(Rect::new(0, 0, 80, 40), Action::Open("u".into()));
+        let tap = MouseEvent {
+            kind: MouseEventKind::SingleClick(MouseButton::Left),
+            col: 3,
+            row: 1,
+            ctrl: false,
+            alt: false,
+            shift: false,
+        };
+        app.on_touch_start(100.0, 300.0, t + 40.0);
+        app.on_touch_end(100.0, 300.0, t + 120.0);
+        let stopped = app.scroll[0];
+        app.tick(16.0);
+        assert_eq!(app.scroll[0], stopped, "stopped");
+        assert_eq!(app.on_mouse(&tap), None, "the tap's click is swallowed");
+        assert_eq!(app.on_mouse(&tap), Some(Cmd::Open("u".into())));
+
+        // On a page at rest, a tap clicks.
+        app.on_touch_start(100.0, 300.0, t + 500.0);
+        app.on_touch_end(100.0, 300.0, t + 560.0);
+        assert_eq!(app.on_mouse(&tap), Some(Cmd::Open("u".into())));
+    }
+
+    #[test]
+    fn switching_pages_stops_a_glide() {
+        let (mut app, _) = flicked_app();
+        app.set_tab(1);
+        app.tick(16.0);
+        assert_eq!(app.scroll[1], 0);
     }
 
     #[test]

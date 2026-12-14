@@ -4,6 +4,7 @@
 mod app;
 mod content;
 mod gallery;
+mod kinetic;
 mod overlay;
 mod snow;
 mod theme;
@@ -96,6 +97,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         app.frame_ms = (now - last).max(0.0) as f32;
         last = now;
 
+        app.tick(dt);
         if app.snow_on {
             app.snow.update(dt as f32 / 1000.0, frame.area());
         }
