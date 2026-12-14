@@ -9,7 +9,7 @@ pub mod timeline;
 use ratzilla::ratatui::{
     Frame,
     buffer::Buffer,
-    layout::{Constraint, Layout, Margin, Rect},
+    layout::{Constraint, Layout, Margin, Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Clear, Paragraph, Widget, Wrap},
@@ -32,20 +32,24 @@ pub struct Ctx {
     pub cell_aspect: f64,
 }
 
-pub fn draw(f: &mut Frame, app: &mut App, dt_ms: u32) {
+/// Draws the whole screen. Returns the page shown in the body (for the
+/// scroll layer), if any.
+pub fn draw(f: &mut Frame, app: &mut App, dt_ms: u32) -> Option<doc::Doc> {
     app.hits.clear();
     app.photo_slots.clear();
     let theme = app.theme();
     let area = f.area();
+    app.screen = area;
     let buf = f.buffer_mut();
     buf.set_style(area, Style::new().bg(theme.bg).fg(theme.fg));
 
     if area.width < 24 || area.height < 8 {
+        app.body_area = Rect::default();
         Paragraph::new("window too small ❄")
             .style(Style::new().fg(theme.dim))
             .wrap(Wrap { trim: true })
             .render(area, buf);
-        return;
+        return None;
     }
 
     let [main, status] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
@@ -79,7 +83,7 @@ pub fn draw(f: &mut Frame, app: &mut App, dt_ms: u32) {
         app.viewer_box = None;
     }
     gallery::update_reveal(app, app.frame_ms);
-    gallery::paint_photos(buf, app);
+    gallery::paint_photos(buf, app, app.photo_clip);
 
     draw_status(buf, status, app, theme);
 
@@ -91,6 +95,48 @@ pub fn draw(f: &mut Frame, app: &mut App, dt_ms: u32) {
     }
 
     run_effects(buf, area, body, app, theme, dt_ms);
+    Some(page)
+}
+
+/// The cells of the scroll layer (`layer.rs`): the page body's text and
+/// gutter columns (not the scrollbar), one row taller than the body.
+pub fn scroll_layer_area(body: Rect) -> Rect {
+    Rect::new(
+        body.x,
+        body.y,
+        body.width.saturating_sub(1),
+        body.height.saturating_add(1),
+    )
+}
+
+/// Draws the scroll layer: `page` from the current scroll row, one row more
+/// than the body shows, with its photo previews and snow, into `buf`, whose
+/// top-left cell is the body's.
+pub fn draw_scroll_layer(buf: &mut Buffer, app: &App, page: &doc::Doc) {
+    let theme = app.theme();
+    let body = app.body_area;
+    let area = scroll_layer_area(body);
+    if area.is_empty() {
+        return;
+    }
+    let mut layer = Buffer::empty(area);
+    layer.set_style(area, Style::new().bg(theme.bg).fg(theme.fg));
+    doc::paint_doc(&mut layer, body, page, app, theme, area.height as usize);
+    let photo_clip = Rect {
+        height: area.height,
+        ..app.photo_clip
+    };
+    gallery::paint_photos(&mut layer, app, photo_clip);
+    if app.snow_on {
+        app.snow.render(&mut layer, app.screen, theme);
+    }
+    for y in 0..area.height {
+        for x in 0..area.width {
+            if let Some(cell) = buf.cell_mut(Position::new(x, y)) {
+                *cell = layer[(area.x + x, area.y + y)].clone();
+            }
+        }
+    }
 }
 
 fn draw_window(buf: &mut Buffer, area: Rect, app: &mut App, t: &Theme) {
@@ -500,7 +546,10 @@ mod tests {
 
     fn render(app: &mut App, w: u16, h: u16) -> String {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| draw(f, app, 16)).unwrap();
+        term.draw(|f| {
+            draw(f, app, 16);
+        })
+        .unwrap();
         let buf = term.backend().buffer();
         (0..h)
             .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
@@ -558,6 +607,45 @@ mod tests {
             let tabs = screen.lines().nth(1).unwrap();
             assert!(tabs.contains(expected), "width {w}: {tabs:?}");
             assert!(!tabs.contains(|c: char| c.is_ascii_digit()), "{tabs:?}");
+        }
+    }
+
+    #[test]
+    fn scroll_layer_shows_the_body_and_the_next_row() {
+        for tab in 0..TAB_COUNT {
+            let (w, h) = (60, 20);
+            let mut app = App::new(0, false, false);
+            app.tab = tab;
+            app.scroll[tab] = 3;
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let mut page = None;
+            term.draw(|f| page = draw(f, &mut app, 16)).unwrap();
+            let page = page.expect("a page");
+            let screen = term.backend().buffer().clone();
+            let area = scroll_layer_area(app.body_area);
+            let mut layer = Buffer::empty(Rect::new(0, 0, area.width, area.height));
+            draw_scroll_layer(&mut layer, &app, &page);
+            // Row for row what the main canvas shows under it...
+            for y in 0..area.height - 1 {
+                for x in 0..area.width {
+                    let (main, top) = (&screen[(area.x + x, area.y + y)], &layer[(x, y)]);
+                    assert_eq!(main.symbol(), top.symbol(), "tab {tab}: {x},{y}");
+                    assert_eq!((main.fg, main.bg), (top.fg, top.bg), "tab {tab}: {x},{y}");
+                }
+            }
+            // ...and the next row of the page below it (where it has text:
+            // photo previews fill its blanks).
+            let row = 3 + area.height as usize - 1;
+            let expected: Vec<String> = page.lines[row]
+                .spans
+                .iter()
+                .flat_map(|s| s.content.chars().map(String::from).collect::<Vec<_>>())
+                .collect();
+            assert!(expected.iter().any(|c| c != " "), "tab {tab}: blank row");
+            for (i, c) in expected.iter().enumerate().filter(|(_, c)| *c != " ") {
+                let x = doc::GUTTER + i as u16;
+                assert_eq!(layer[(x, area.height - 1)].symbol(), c, "tab {tab}: {x}");
+            }
         }
     }
 

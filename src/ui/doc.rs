@@ -373,6 +373,7 @@ pub fn render_doc(buf: &mut Buffer, area: Rect, doc: &Doc, app: &mut App, theme:
     if app.follow_selection {
         app.follow_selection = false;
         if let Some(item) = doc.items.get(app.selected[tab]) {
+            let before = app.scroll[tab];
             let scroll = &mut app.scroll[tab];
             // Include one row of context above (usually a blank/heading row).
             let top = item.start.saturating_sub(1);
@@ -381,9 +382,15 @@ pub fn render_doc(buf: &mut Buffer, area: Rect, doc: &Doc, app: &mut App, theme:
             } else if item.end > *scroll + height {
                 *scroll = (item.end - height).min(item.start);
             }
+            if app.scroll[tab] != before {
+                app.scroll_frac = 0.0;
+            }
         }
     }
-    app.scroll[tab] = app.scroll[tab].min(max_scroll);
+    if app.scroll[tab] >= max_scroll {
+        app.scroll[tab] = max_scroll;
+        app.scroll_frac = 0.0; // nothing to show below the last row
+    }
     app.max_scroll = max_scroll;
     app.page_height = height;
     app.item_actions = doc.items.iter().map(|i| i.action.clone()).collect();
@@ -391,25 +398,41 @@ pub fn render_doc(buf: &mut Buffer, area: Rect, doc: &Doc, app: &mut App, theme:
         app.selected[tab] = doc.items.len().saturating_sub(1);
     }
 
+    paint_doc(buf, area, doc, app, theme, height);
+    register_hits(area, doc, app);
+
+    if max_scroll > 0 {
+        let mut state = ScrollbarState::new(max_scroll + 1)
+            .viewport_content_length(height)
+            .position(app.scroll[tab]);
+        let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_symbol(Some("│"))
+            .thumb_symbol("┃")
+            .track_style(Style::new().fg(theme.surface))
+            .thumb_style(Style::new().fg(theme.dim));
+        bar.render(area, buf, &mut state);
+    }
+}
+
+/// Draws `rows` rows of `doc` from the current scroll position down from the
+/// top of `area` (the scroll layer draws one more row than `area` has): the
+/// lines, the selected item, and the hovered link and photo frame. `buf`
+/// must cover those rows.
+pub fn paint_doc(buf: &mut Buffer, area: Rect, doc: &Doc, app: &App, theme: &Theme, rows: usize) {
+    let tab = app.tab;
     let scroll = app.scroll[tab];
     let text_x = area.x + GUTTER;
     let text_w = area.width.saturating_sub(GUTTER + 1);
-    let visible = scroll..(scroll + height).min(doc.len());
+    let visible = scroll..(scroll + rows).min(doc.len());
     let row_y = |row: usize| area.y + (row - scroll) as u16;
 
     // Selected item background (only when the page has items).
     let selected = doc.items.get(app.selected[tab]);
     let selected_row = selected.filter(|i| i.frame.is_none());
-    // Columns of a row item's highlight and click area (gutter included),
-    // from the page's left edge.
-    let row_span = |item: &DocItem| {
-        let full = area.width.saturating_sub(1);
-        let (x, w) = item.cols.unwrap_or((0, full));
-        let x = x.min(full);
-        (area.x + x, (GUTTER + w).min(full - x))
-    };
     if let Some(item) = selected_row {
-        let (x, w) = row_span(item);
+        let (x, w) = row_span(area, item);
         for row in item.start.max(visible.start)..item.end.min(visible.end) {
             buf.set_style(
                 Rect::new(x, row_y(row), w, 1),
@@ -423,9 +446,9 @@ pub fn render_doc(buf: &mut Buffer, area: Rect, doc: &Doc, app: &mut App, theme:
     }
 
     if let Some(item) = selected_row
-        && row_span(item).1 > 0
+        && row_span(area, item).1 > 0
     {
-        let x = row_span(item).0;
+        let x = row_span(area, item).0;
         for row in item.start.max(visible.start)..item.end.min(visible.end) {
             buf[(x, row_y(row))]
                 .set_symbol("▌")
@@ -433,20 +456,14 @@ pub fn render_doc(buf: &mut Buffer, area: Rect, doc: &Doc, app: &mut App, theme:
         }
     }
 
-    // Items first so that links (registered later) take precedence.
+    // Frames of photo tiles: selected or hovered ones are highlighted.
     for (i, item) in doc.items.iter().enumerate() {
-        let start = item.start.max(visible.start);
-        let end = item.end.min(visible.end);
-        if start >= end {
-            continue;
-        }
         let Some((x, w)) = item.frame else {
-            let (x, w) = row_span(item);
-            let r = Rect::new(x, row_y(start), w, (end - start) as u16);
-            app.add_hit(r, Action::Select(i));
             continue;
         };
-        if x >= text_w {
+        let start = item.start.max(visible.start);
+        let end = item.end.min(visible.end);
+        if start >= end || x >= text_w {
             continue;
         }
         let w = w.min(text_w - x);
@@ -469,6 +486,55 @@ pub fn render_doc(buf: &mut Buffer, area: Rect, doc: &Doc, app: &mut App, theme:
                 }
             }
         }
+    }
+
+    for link in &doc.links {
+        if !visible.contains(&link.row) || link.x >= text_w {
+            continue;
+        }
+        let w = link.width.min(text_w - link.x);
+        let r = Rect::new(text_x + link.x, row_y(link.row), w, 1);
+        if app.is_hovered(r) {
+            buf.set_style(r, Style::new().fg(theme.bg).bg(theme.accent));
+        }
+    }
+}
+
+/// Columns of a row item's highlight and click area (gutter included), from
+/// the page's left edge.
+fn row_span(area: Rect, item: &DocItem) -> (u16, u16) {
+    let full = area.width.saturating_sub(1);
+    let (x, w) = item.cols.unwrap_or((0, full));
+    let x = x.min(full);
+    (area.x + x, (GUTTER + w).min(full - x))
+}
+
+/// Click regions of the visible items and links, and where the photos are.
+fn register_hits(area: Rect, doc: &Doc, app: &mut App) {
+    let scroll = app.scroll[app.tab];
+    let text_x = area.x + GUTTER;
+    let text_w = area.width.saturating_sub(GUTTER + 1);
+    let visible = scroll..(scroll + area.height as usize).min(doc.len());
+    let row_y = |row: usize| area.y + (row - scroll) as u16;
+
+    // Items first so that links (registered later) take precedence.
+    for (i, item) in doc.items.iter().enumerate() {
+        let start = item.start.max(visible.start);
+        let end = item.end.min(visible.end);
+        if start >= end {
+            continue;
+        }
+        let Some((x, w)) = item.frame else {
+            let (x, w) = row_span(area, item);
+            let r = Rect::new(x, row_y(start), w, (end - start) as u16);
+            app.add_hit(r, Action::Select(i));
+            continue;
+        };
+        if x >= text_w {
+            continue;
+        }
+        let w = w.min(text_w - x);
+        let r = Rect::new(text_x + x, row_y(start), w, (end - start) as u16);
         app.add_hit(r, item.action.clone().unwrap_or(Action::Select(i)));
     }
 
@@ -491,24 +557,7 @@ pub fn render_doc(buf: &mut Buffer, area: Rect, doc: &Doc, app: &mut App, theme:
         }
         let w = link.width.min(text_w - link.x);
         let r = Rect::new(text_x + link.x, row_y(link.row), w, 1);
-        if app.is_hovered(r) {
-            buf.set_style(r, Style::new().fg(theme.bg).bg(theme.accent));
-        }
         app.add_hit(r, Action::Open(link.url.clone()));
-    }
-
-    if max_scroll > 0 {
-        let mut state = ScrollbarState::new(max_scroll + 1)
-            .viewport_content_length(height)
-            .position(scroll);
-        let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
-            .begin_symbol(None)
-            .end_symbol(None)
-            .track_symbol(Some("│"))
-            .thumb_symbol("┃")
-            .track_style(Style::new().fg(theme.surface))
-            .thumb_style(Style::new().fg(theme.dim));
-        bar.render(area, buf, &mut state);
     }
 }
 

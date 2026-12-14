@@ -294,14 +294,14 @@ pub fn update_reveal(app: &mut App, elapsed_ms: f32) {
 }
 
 /// Draws the character-art preview of every photo shown this frame, at its
-/// current level of detail.
-pub fn paint_photos(buf: &mut Buffer, app: &App) {
+/// current level of detail, inside `clip`.
+pub fn paint_photos(buf: &mut Buffer, app: &App, clip: Rect) {
     let photos = gallery::photos();
     let cell_aspect = app.cell_aspect();
     for slot in app.photo_slots.iter().filter(|s| !s.prefetch) {
         if let Some(photo) = photos.get(slot.photo) {
             let level = gallery::detail_level(app.reveal_ms(slot.photo).unwrap_or(0.0));
-            gallery::paint(buf, slot, app.photo_clip, photo, cell_aspect, level);
+            gallery::paint(buf, slot, clip, photo, cell_aspect, level);
         }
     }
 }

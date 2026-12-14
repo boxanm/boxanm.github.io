@@ -80,12 +80,26 @@
         /* Let the app handle touch scrolling instead of the browser. */
         touch-action: none;
       }
+      /* Smooth touch scrolling (src/layer.rs): while the page is between two
+         rows, its body is drawn on a second canvas laid over the first, one
+         row taller, shifted up by the part-row and clipped here. */
+      #scroll {
+        position: absolute;
+        z-index: 1;
+        overflow: hidden;
+        visibility: hidden;
+        pointer-events: none;
+      }
+      #scroll canvas {
+        will-change: transform;
+      }
       /* Gallery: real photos layered over the canvas, exactly on the cells
          where the terminal draws their character-art previews (src/overlay.rs).
          Transparent until loaded and the preview has rendered, then they
          cross-fade in. */
       #photos {
         position: absolute;
+        z-index: 2;
         opacity: 0;
         overflow: hidden;
         pointer-events: none;

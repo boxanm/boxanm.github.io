@@ -35,6 +35,9 @@ const DOUBLE_TAP_PX: f64 = 40.0;
 /// Spreading two fingers on a photo in the grid this much (distance ratio)
 /// opens it in the viewer, where the pinch zooms on.
 const GRID_PINCH_OPENS: f64 = 1.15;
+/// A page left between two rows settles onto the nearest one, closing about
+/// 63% of the gap every this many ms.
+const SETTLE_MS: f64 = 100.0;
 
 /// What a click on a hit region does.
 #[derive(Debug, Clone, PartialEq)]
@@ -95,7 +98,13 @@ pub struct Hit {
 
 pub struct App {
     pub tab: usize,
+    /// First row shown of each page.
     pub scroll: [usize; TAB_COUNT],
+    /// Touch scrolling moves the current page by pixels, not rows: how far
+    /// past `scroll` it is, as a fraction of a row (0 ≤ x < 1). Non-zero only
+    /// while a finger or a glide moves the page; it then settles on a row.
+    /// The scroll layer (`layer.rs`) shows the part-row offset.
+    pub scroll_frac: f64,
     pub selected: [usize; TAB_COUNT],
     /// Scroll the selected item into view on the next render.
     pub follow_selection: bool,
@@ -126,6 +135,8 @@ pub struct App {
     /// What ⏎ does for each selectable item of the current page.
     pub item_actions: Vec<Option<Action>>,
     pub body_area: Rect,
+    /// The whole screen, in cells.
+    pub screen: Rect,
     /// Photos drawn this frame, and the area they are clipped to.
     pub photo_slots: Vec<PhotoSlot>,
     pub photo_clip: Rect,
@@ -138,6 +149,8 @@ pub struct App {
     pub wheel_acc: f64,
     /// Finger y at which the touch scroll position was last anchored.
     pub touch_y: Option<f64>,
+    /// The finger has moved since it touched the screen.
+    pub touch_moved: bool,
     /// Where the current touch started (for swipes in the viewer).
     pub touch_start: Option<(f64, f64)>,
     /// Momentum after a flick.
@@ -167,6 +180,7 @@ impl App {
         Self {
             tab: 0,
             scroll: [0; TAB_COUNT],
+            scroll_frac: 0.0,
             selected: [0; TAB_COUNT],
             follow_selection: false,
             theme_idx: theme_idx.min(THEMES.len() - 1),
@@ -184,6 +198,7 @@ impl App {
             page_height: 0,
             item_actions: Vec::new(),
             body_area: Rect::default(),
+            screen: Rect::default(),
             photo_slots: Vec::new(),
             photo_clip: Rect::default(),
             viewer_box: None,
@@ -191,6 +206,7 @@ impl App {
             pointer_shown: false,
             wheel_acc: 0.0,
             touch_y: None,
+            touch_moved: false,
             touch_start: None,
             kinetic: Kinetic::default(),
             glide_px: 0.0,
@@ -236,6 +252,7 @@ impl App {
         self.viewer = None;
         if tab != self.tab {
             self.stop_glide();
+            self.scroll_frac = 0.0;
             self.pending_tab_fx = Some(if tab > self.tab { 1 } else { -1 });
             // The reveal plays only on the first visit to a page: leaving it
             // marks all of its photos as seen, even those not scrolled to.
@@ -260,9 +277,38 @@ impl App {
         self.set_tab((self.tab + TAB_COUNT - 1) % TAB_COUNT);
     }
 
+    /// Scrolls by whole rows (keys, wheel).
     pub fn scroll_by(&mut self, delta: isize) {
+        self.scroll_frac = 0.0;
         let s = &mut self.scroll[self.tab];
         *s = s.saturating_add_signed(delta).min(self.max_scroll);
+    }
+
+    /// Scroll position in rows, including the part-row.
+    fn scroll_pos(&self) -> f64 {
+        self.scroll[self.tab] as f64 + self.scroll_frac
+    }
+
+    fn set_scroll_pos(&mut self, pos: f64) {
+        let pos = pos.clamp(0.0, self.max_scroll as f64);
+        let mut row = pos.floor();
+        let mut frac = pos - row;
+        // Float noise next to a row is that row.
+        if frac < 1e-6 {
+            frac = 0.0;
+        } else if frac > 1.0 - 1e-6 {
+            (row, frac) = (row + 1.0, 0.0);
+        }
+        self.scroll[self.tab] = row as usize;
+        self.scroll_frac = frac;
+    }
+
+    /// Scrolls by `px` CSS px (touch). Returns whether the page moved (it
+    /// does not past its top or bottom).
+    fn scroll_px_by(&mut self, px: f64) -> bool {
+        let before = self.scroll_pos();
+        self.set_scroll_pos(before + px / self.row_px());
+        self.scroll_pos() != before
     }
 
     fn has_items(&self) -> bool {
@@ -368,6 +414,7 @@ impl App {
         // Any key skips the boot animation and stops a touch glide.
         self.boot_fx = None;
         self.stop_glide();
+        self.scroll_frac = 0.0;
 
         if self.help {
             return match key.code {
@@ -528,11 +575,15 @@ impl App {
         match *touches {
             [] => {}
             [(x, y)] => {
-                // Like a native scroll view, a tap on a gliding page only
-                // stops it.
-                self.swallow_click = self.kinetic.press(t_ms, y);
+                self.boot_fx = None;
+                // Like a native scroll view, a tap on a moving page only
+                // stops it (it is between rows: links are not where they
+                // look).
+                let gliding = self.kinetic.press(t_ms, y);
+                self.swallow_click = gliding || self.scroll_frac != 0.0;
                 self.glide_px = 0.0;
                 self.touch_y = Some(y);
+                self.touch_moved = false;
                 self.touch_start = Some((x, y));
                 self.gesture = None;
                 self.start_pan((x, y));
@@ -559,17 +610,18 @@ impl App {
         }
     }
 
-    /// The page follows one finger, row by row.
+    /// The page follows one finger, pixel by pixel.
     fn drag_scroll(&mut self, y: f64, t_ms: f64) {
         let Some(prev) = self.touch_y else {
             return;
         };
         self.kinetic.track(t_ms, y);
-        let row = self.row_px();
-        let rows = ((prev - y) / row).trunc();
-        if rows != 0.0 {
-            self.scroll_by(rows as isize);
-            self.touch_y = Some(prev - rows * row);
+        self.touch_y = Some(y);
+        // Browsers hold touch moves back until the finger has moved a few
+        // px (Chrome: about 15). The page starts moving from the first one,
+        // rather than jumping to catch up.
+        if std::mem::replace(&mut self.touch_moved, true) {
+            self.scroll_px_by(prev - y);
         }
     }
 
@@ -607,6 +659,11 @@ impl App {
         }
         if self.viewer.is_none() {
             self.kinetic.release(t_ms);
+            // Aim the glide to come to rest exactly on a row.
+            let row = self.row_px();
+            let pos = self.scroll_pos() * row;
+            let rest = ((pos + self.kinetic.remaining()) / row).round() * row;
+            self.kinetic.aim(rest - pos);
         } else if tap {
             self.viewer_tap(lifted, t_ms);
         } else if self.zoom.is_zoomed() {
@@ -778,20 +835,23 @@ impl App {
         }
     }
 
-    /// Once per frame: advances a glide by `dt_ms`.
+    /// Once per frame: advances a glide by `dt_ms`, or lets a page that was
+    /// left between two rows settle onto the nearest one.
     pub fn tick(&mut self, dt_ms: f64) {
-        if !self.kinetic.gliding() {
-            return;
-        }
-        self.glide_px += self.kinetic.step(dt_ms);
-        let row = self.row_px();
-        let rows = (self.glide_px / row).trunc();
-        if rows != 0.0 {
-            self.glide_px -= rows * row;
-            let before = self.scroll[self.tab];
-            self.scroll_by(rows as isize);
-            if self.scroll[self.tab] == before {
+        if self.kinetic.gliding() {
+            let px = self.kinetic.step(dt_ms);
+            if !self.scroll_px_by(px) {
                 self.stop_glide(); // reached the top or the bottom
+            }
+        } else if self.scroll_frac != 0.0 && self.touch_y.is_none() {
+            let pos = self.scroll_pos();
+            let target = pos.round();
+            let gap_px = (target - pos) * self.row_px();
+            if gap_px.abs() < 0.5 {
+                self.set_scroll_pos(target);
+            } else {
+                let step = 1.0 - (-dt_ms.max(0.0) / SETTLE_MS).exp();
+                self.set_scroll_pos(pos + (target - pos) * step);
             }
         }
     }
@@ -1039,39 +1099,88 @@ mod tests {
         (app, t + 4.0)
     }
 
+    /// Scroll position in rows, part-row included.
+    fn pos(app: &App) -> f64 {
+        app.scroll[app.tab] as f64 + app.scroll_frac
+    }
+
     #[test]
-    fn touch_scrolling_follows_the_finger_row_by_row() {
+    fn touch_scrolling_follows_the_finger_pixel_by_pixel() {
         let mut app = App::new(0, true, true);
         app.cell_px = (8.0, 16.0);
         app.max_scroll = 50;
-        app.on_touch_start(&[(100.0, 500.0)], 0.0);
-        app.on_touch_move(&[(100.0, 500.0 - 16.0 * 3.0 - 5.0)], 300.0);
-        assert_eq!(app.scroll[0], 3, "three rows up: three rows down the page");
-        app.on_touch_move(&[(100.0, 500.0 - 16.0 * 4.0)], 600.0);
-        assert_eq!(app.scroll[0], 4, "the part-row carried over");
-        app.on_touch_move(&[(100.0, 500.0 - 16.0 * 2.0)], 900.0);
-        assert_eq!(app.scroll[0], 2);
-        app.on_touch_end(&[], (100.0, 500.0 - 16.0 * 2.0), 1000.0);
+        app.on_touch_start(&[(100.0, 515.0)], 0.0);
+        app.on_touch_move(&[(100.0, 500.0)], 100.0);
+        assert_eq!(pos(&app), 0.0, "no jump when the finger starts moving");
+        app.on_touch_move(&[(100.0, 500.0 - 16.0 * 3.0 - 4.0)], 300.0);
+        assert_eq!(pos(&app), 3.25, "52 px up: 3¼ rows down the page");
+        assert_eq!(app.scroll[0], 3);
+        app.on_touch_move(&[(100.0, 500.0 - 16.0 * 2.0 - 12.0)], 600.0);
+        assert_eq!(pos(&app), 2.75);
+        // Held between rows while the finger rests.
         app.tick(16.0);
-        assert_eq!(app.scroll[0], 2, "a slow drag does not glide");
+        assert_eq!(pos(&app), 2.75);
+        app.on_touch_end(&[], (100.0, 500.0 - 16.0 * 2.0 - 12.0), 1000.0);
+        assert!(!app.kinetic.gliding(), "a slow drag does not glide");
+        // Released: it settles onto the nearest row, smoothly.
+        app.tick(16.0);
+        assert!(pos(&app) > 2.75 && pos(&app) < 3.0, "{}", pos(&app));
+        for _ in 0..60 {
+            app.tick(16.0);
+        }
+        assert_eq!((app.scroll[0], app.scroll_frac), (3, 0.0));
+    }
+
+    #[test]
+    fn touch_scrolling_stops_at_the_top_and_bottom() {
+        let mut app = App::new(0, true, true);
+        app.cell_px = (8.0, 16.0);
+        app.max_scroll = 2;
+        app.on_touch_start(&[(100.0, 500.0)], 0.0);
+        app.on_touch_move(&[(100.0, 600.0)], 300.0);
+        assert_eq!(pos(&app), 0.0);
+        app.on_touch_move(&[(100.0, 100.0)], 600.0);
+        assert_eq!((app.scroll[0], app.scroll_frac), (2, 0.0));
+    }
+
+    #[test]
+    fn keys_and_the_wheel_scroll_whole_rows() {
+        let mut app = App::new(0, true, true);
+        app.cell_px = (8.0, 16.0);
+        app.max_scroll = 50;
+        app.page_height = 10;
+        app.on_touch_start(&[(100.0, 500.0)], 0.0);
+        app.on_touch_move(&[(100.0, 490.0)], 300.0);
+        app.on_wheel(24.0);
+        assert_eq!((app.scroll[0], app.scroll_frac), (1, 0.0));
+        app.on_touch_move(&[(100.0, 480.0)], 600.0);
+        assert_ne!(app.scroll_frac, 0.0);
+        app.on_key(&key(KeyCode::Char('j')));
+        assert_eq!(app.scroll_frac, 0.0);
     }
 
     #[test]
     fn a_flick_keeps_scrolling_after_the_finger_lifts() {
         let (mut app, _) = flicked_app();
-        let lifted = app.scroll[0];
-        assert_eq!(lifted, (2 * 96) / 16, "followed the finger");
+        let lifted = pos(&app);
+        // From the first move on (t = 16 ms).
+        assert_eq!(lifted, (2.0 * 80.0) / 16.0, "followed the finger");
         let mut per_frame = Vec::new();
-        for _ in 0..200 {
-            let before = app.scroll[0];
+        for _ in 0..300 {
+            let before = pos(&app);
             app.tick(16.0);
-            per_frame.push(app.scroll[0] - before);
+            per_frame.push(pos(&app) - before);
         }
-        let glide = app.scroll[0] - lifted;
+        let glide = pos(&app) - lifted;
         // About 2 px/ms × 325 ms of 16 px rows.
-        assert!((35..=42).contains(&glide), "glided {glide} rows");
-        assert!(per_frame[0] >= 1, "starts gliding at once");
-        assert_eq!(per_frame[199], 0, "and comes to rest");
+        assert!((38.0..=42.0).contains(&glide), "glided {glide} rows");
+        assert!(per_frame[0] > 1.0, "starts gliding at once");
+        // (The last half pixel may be closed in one step.)
+        assert!(
+            per_frame.windows(2).all(|w| w[1] <= w[0] + 0.5 / 16.0),
+            "and only slows down"
+        );
+        assert_eq!(app.scroll_frac, 0.0, "comes to rest on a row");
     }
 
     #[test]
@@ -1081,7 +1190,7 @@ mod tests {
         for _ in 0..10 {
             app.tick(16.0);
         }
-        assert_eq!(app.scroll[0], 20);
+        assert_eq!((app.scroll[0], app.scroll_frac), (20, 0.0));
         assert!(!app.kinetic.gliding());
     }
 
@@ -1100,15 +1209,18 @@ mod tests {
         };
         app.on_touch_start(&[(100.0, 300.0)], t + 40.0);
         app.on_touch_end(&[], (100.0, 300.0), t + 120.0);
-        let stopped = app.scroll[0];
+        let stopped = pos(&app);
         app.tick(16.0);
-        assert_eq!(app.scroll[0], stopped, "stopped");
+        assert!((pos(&app) - stopped).abs() < 0.5, "stopped (and settling)");
         assert_eq!(app.on_mouse(&tap), None, "the tap's click is swallowed");
         assert_eq!(app.on_mouse(&tap), Some(Cmd::Open("u".into())));
 
         // On a page at rest, a tap clicks.
-        app.on_touch_start(&[(100.0, 300.0)], t + 500.0);
-        app.on_touch_end(&[], (100.0, 300.0), t + 560.0);
+        for _ in 0..60 {
+            app.tick(16.0);
+        }
+        app.on_touch_start(&[(100.0, 300.0)], t + 1500.0);
+        app.on_touch_end(&[], (100.0, 300.0), t + 1560.0);
         assert_eq!(app.on_mouse(&tap), Some(Cmd::Open("u".into())));
     }
 

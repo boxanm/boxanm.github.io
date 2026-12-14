@@ -13,8 +13,8 @@ const VELOCITY_WINDOW_MS: f64 = 80.0;
 const REST_MS: f64 = 40.0;
 /// Slower releases (px per ms) do not glide.
 const MIN_FLING_SPEED: f64 = 0.25;
-/// A glide stops once it is this slow (px per ms).
-const STOP_SPEED: f64 = 0.02;
+/// A glide stops once it has less than this far (px) left to go.
+const STOP_PX: f64 = 0.5;
 /// Upper bound on the glide speed (px per ms).
 const MAX_SPEED: f64 = 8.0;
 
@@ -77,10 +77,23 @@ impl Kinetic {
         let decay = (-dt_ms / TIME_CONSTANT_MS).exp();
         let distance = self.velocity * TIME_CONSTANT_MS * (1.0 - decay);
         self.velocity *= decay;
-        if self.velocity.abs() < STOP_SPEED {
+        if self.remaining().abs() < STOP_PX {
             self.velocity = 0.0;
         }
         distance
+    }
+
+    /// How far the current glide will still go, in px (positive: down).
+    pub fn remaining(&self) -> f64 {
+        self.velocity * TIME_CONSTANT_MS
+    }
+
+    /// Adjusts the glide's speed so that it comes to rest after `distance`
+    /// px (e.g. exactly on a row). Only meant for small corrections.
+    pub fn aim(&mut self, distance: f64) {
+        if self.gliding() {
+            self.velocity = distance / TIME_CONSTANT_MS;
+        }
     }
 
     pub fn stop(&mut self) {
@@ -173,6 +186,17 @@ mod tests {
         let first = k.step(16.0);
         assert!(first > 0.0, "glides at 0.8 px/ms: {first}");
         assert!((first - 0.8 * 16.0).abs() < 1.0, "{first}");
+    }
+
+    #[test]
+    fn a_glide_can_be_aimed_at_a_resting_point() {
+        let mut k = Kinetic::default();
+        let t = flick(&mut k, 2.0);
+        k.release(t);
+        assert!((k.remaining() - 650.0).abs() < 1e-6);
+        k.aim(640.0);
+        let total: f64 = (0..1000).map(|_| k.step(16.0)).sum();
+        assert!(total < 640.0 && total > 636.0, "{total}");
     }
 
     #[test]

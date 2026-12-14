@@ -92,7 +92,10 @@ impl Snow {
         }
     }
 
+    /// Draws the flakes of `area` (where they fall) that are inside `buf`
+    /// (which may cover only part of it).
     pub fn render(&self, buf: &mut Buffer, area: Rect, theme: &Theme) {
+        let inside = buf.area.intersection(area);
         for f in &self.flakes {
             // Gentle sideways sway.
             let sway = (self.time * 0.6 + f.phase).sin() * (0.6 + f.depth as f32 * 0.4);
@@ -102,10 +105,13 @@ impl Snow {
                 continue;
             }
             let (cx, cy) = (area.x + x as u16, area.y + y as u16);
+            if cx < inside.x || cx >= inside.right() || cy < inside.y || cy >= inside.bottom() {
+                continue;
+            }
             // Only land in open space: the cell and both horizontal neighbours
             // must be empty, so a flake never sits between two words.
             let is_open = |buf: &Buffer, x: u16| {
-                if x < area.x || x >= area.right() {
+                if x < inside.x || x >= inside.right() {
                     return true;
                 }
                 let c = &buf[(x, cy)];
@@ -156,6 +162,24 @@ mod tests {
         }];
         snow.render(&mut buf, area, &NORD);
         assert_eq!(buf[(1, 0)].symbol(), " ");
+    }
+
+    #[test]
+    fn draws_only_inside_the_buffer() {
+        let area = Rect::new(0, 0, 30, 10);
+        let mut snow = Snow::new(3);
+        snow.update(0.1, area);
+        let part = Rect::new(5, 2, 10, 3);
+        let mut buf = Buffer::empty(part);
+        snow.render(&mut buf, area, &NORD);
+        let mut full = Buffer::empty(area);
+        snow.render(&mut full, area, &NORD);
+        // Every flake inside the part is drawn there too, nothing else.
+        for y in part.top()..part.bottom() {
+            for x in part.left() + 1..part.right() - 1 {
+                assert_eq!(buf[(x, y)].symbol(), full[(x, y)].symbol(), "{x},{y}");
+            }
+        }
     }
 
     #[test]

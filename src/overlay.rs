@@ -68,7 +68,7 @@ impl Overlay {
     pub fn new(cell_w: f32, cell_h: f32) -> Option<Self> {
         let doc = web_sys::window()?.document()?;
         let term = doc.get_element_by_id(TERM_ID)?;
-        let canvas = term.query_selector("canvas").ok()??;
+        let canvas = term.query_selector(":scope > canvas").ok()??;
         let root: HtmlElement = doc.create_element("div").ok()?.dyn_into().ok()?;
         root.set_id("photos");
         term.append_child(&root).ok()?;
@@ -85,7 +85,9 @@ impl Overlay {
         })
     }
 
-    pub fn sync(&mut self, app: &App) {
+    /// `offset`: how far the scroll layer shifts the page body up (CSS px);
+    /// the photos on the page follow it.
+    pub fn sync(&mut self, app: &App, offset: f64) {
         let photos = gallery::photos();
         // Slots are rebuilt every frame from the current page only.
         let active = !app.help && !app.photo_slots.is_empty();
@@ -140,9 +142,10 @@ impl Overlay {
             let Some(photo) = photos.get(slot.photo) else {
                 continue;
             };
+            let shift = if app.viewer.is_none() { offset } else { 0.0 };
             let pos = [
                 (slot.x as f64 - clip.x as f64) * cw,
-                (slot.y - clip.y as i32) as f64 * ch,
+                (slot.y - clip.y as i32) as f64 * ch - shift,
                 slot.w as f64 * cw,
                 slot.h as f64 * ch,
             ];

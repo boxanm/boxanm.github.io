@@ -101,7 +101,7 @@ pub fn apply_page_theme(app: &App) {
 pub fn set_pointer(on: bool) {
     let canvas = window()
         .document()
-        .and_then(|d| d.query_selector("canvas").ok().flatten())
+        .and_then(|d| d.query_selector("#term > canvas").ok().flatten())
         .and_then(|e| e.dyn_into::<HtmlElement>().ok());
     if let Some(canvas) = canvas {
         let _ = canvas
@@ -127,7 +127,7 @@ pub fn snap_canvas_to_cells(cell_w: f32, cell_h: f32) {
         };
         let (Some(term), Some(canvas)) = (
             doc.get_element_by_id(TERM_ID),
-            doc.query_selector("canvas")
+            doc.query_selector("#term > canvas")
                 .ok()
                 .flatten()
                 .and_then(|e| e.dyn_into::<HtmlElement>().ok()),
@@ -227,7 +227,7 @@ pub fn install_input(app: Rc<RefCell<App>>) {
     // (same clock as `now_ms`), which measures a flick's speed.
     let canvas = window()
         .document()
-        .and_then(|d| d.query_selector("canvas").ok().flatten());
+        .and_then(|d| d.query_selector("#term > canvas").ok().flatten());
     let (a, c) = (app.clone(), canvas.clone());
     listen("touchstart", move |e: TouchEvent| {
         let touches = touch_points(&e.touches(), &c);

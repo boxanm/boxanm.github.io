@@ -5,6 +5,7 @@ mod app;
 mod content;
 mod gallery;
 mod kinetic;
+mod layer;
 mod overlay;
 mod snow;
 mod theme;
@@ -61,17 +62,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         w if w < 1800.0 => 16.0,
         _ => 18.0,
     };
-    let options = WebGl2BackendOptions::new()
-        .grid_id(web::TERM_ID)
-        .font_atlas_config(FontAtlasConfig::dynamic(FONTS, font_px))
-        .canvas_padding_color(app.borrow().theme().bg)
-        .enable_mouse_selection_with_mode(SelectionMode::Linear)
-        .disable_auto_css_resize();
-    let backend = WebGl2Backend::new_with_options(options)?;
+    // The same font for the main terminal and the scroll layer.
+    let options = || {
+        WebGl2BackendOptions::new()
+            .font_atlas_config(FontAtlasConfig::dynamic(FONTS, font_px))
+            .canvas_padding_color(app.borrow().theme().bg)
+            .disable_auto_css_resize()
+    };
+    let backend = WebGl2Backend::new_with_options(
+        options()
+            .grid_id(web::TERM_ID)
+            .enable_mouse_selection_with_mode(SelectionMode::Linear),
+    )?;
     let (cell_w, cell_h) = backend.cell_size_css_px();
     web::snap_canvas_to_cells(cell_w, cell_h);
     app.borrow_mut().cell_px = (cell_w, cell_h);
     let mut terminal = Terminal::new(backend)?;
+    let mut scroll_layer = layer::ScrollLayer::new(options(), (cell_w, cell_h));
     let mut photos = overlay::Overlay::new(cell_w, cell_h);
 
     terminal.on_mouse_event({
@@ -102,9 +109,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         if app.snow_on {
             app.snow.update(dt as f32 / 1000.0, frame.area());
         }
-        ui::draw(frame, &mut app, dt as u32);
+        let page = ui::draw(frame, &mut app, dt as u32);
+        let offset = scroll_layer.as_mut().map_or(0.0, |layer| {
+            layer.sync(&app, page.as_ref());
+            layer.offset()
+        });
         if let Some(photos) = photos.as_mut() {
-            photos.sync(&app);
+            photos.sync(&app, offset);
         }
 
         if app.tab != shown_tab {
