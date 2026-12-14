@@ -12,8 +12,10 @@ WebGL2 backend. Animations use [tachyonfx](https://github.com/ratatui/tachyonfx)
   pinch or double-tap a photo in the viewer to zoom in, and drag to move
   around it. Spreading two fingers on a photo in the grid opens it zoomed.
 - Keyboard (vim-style), mouse and touch navigation. Links are clickable.
-  Touch scrolling follows the finger and glides on after a flick, slowing
-  down like a native scroll view; a tap stops the glide.
+  Touch scrolling is pixel-smooth: the page follows the finger even between
+  two rows of text (drawn on a second canvas over the page body), glides on
+  after a flick like a native scroll view, and comes to rest on a row. A tap
+  stops the glide.
 - A dark (☾ **nord**) and a light (☼ **whiteout**) theme. Switch with `t` or by
   clicking ☾/☼ in the title bar. First-time visitors get their system's
   light/dark setting. Gentle snowfall can be toggled. Both choices are
@@ -146,7 +148,9 @@ The tests cover:
 - key handling
 - scrolling
 - the snow particles
-- touch scrolling: following the finger, the glide after a flick
+- touch scrolling: following the finger pixel by pixel, the glide after a
+  flick, coming to rest on a row, and the scroll layer showing the same rows
+  as the page plus the next one
 - the snowman placement
 - the gallery: every photo has a caption, variant choice per screen density
   and connection, when photos are fetched, the character-art preview, the
@@ -167,6 +171,8 @@ src/
   snow.rs            snowfall particles (only fall into empty space)
   web.rs             browser glue: listeners, links, localStorage, canvas sizing
   kinetic.rs         momentum (kinetic) touch scrolling
+  layer.rs           smooth scrolling between rows: the page body on a second
+                     canvas, shown only while the page moves
   ui/mod.rs          window chrome, tab bar, status line, help, effects
   ui/doc.rs          pre-wrapped scrollable documents with clickable regions
   gallery.rs         photo data (from build.rs), which size to load and when,
