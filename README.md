@@ -41,7 +41,7 @@ publications and links. Nothing else needs to change.
   published version) and/or `arxiv` (the preprint id) to get clickable links;
   ⏎ opens the DOI when there is one. Your own name (`ME`) is highlighted
   automatically in author lists.
-- **Add a profile link** (GitHub, Scholar, LinkedIn): uncomment or add a `Link`
+- **Add a profile link** (GitHub, Scholar, …): uncomment or add a `Link`
   in `LINKS`. Links are listed under the facts, after the email.
 - **Profile photo** (top right of the about page):
   `assets/profile.jpeg` (or `.jpg` / `.png`). Replace the file to change it,
@@ -177,5 +177,5 @@ Trunk.toml           build settings; copies the variants into dist/gallery/
 index.html           trunk entry point (+ screen-reader / no-JS summary)
 ```
 
-Privacy note: only the email address is published. The phone number from the
+Privacy note: only the email address and the LinkedIn profile are published. The phone number from the
 CV is deliberately left out, and `CV.pdf` is not part of the build.

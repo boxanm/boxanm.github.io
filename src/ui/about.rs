@@ -227,6 +227,27 @@ mod tests {
     }
 
     #[test]
+    fn every_link_is_a_clickable_row_at_every_width() {
+        for width in [40, 80, 110] {
+            let doc = build_at(width);
+            for link in content::LINKS {
+                let hit = doc
+                    .links
+                    .iter()
+                    .find(|l| l.url == link.url)
+                    .unwrap_or_else(|| panic!("{} at width {width}", link.key));
+                assert_eq!(hit.row, row_of(&doc, link.label), "width {width}");
+                assert!(hit.x + hit.width <= width, "width {width}");
+            }
+        }
+        assert!(
+            content::LINKS
+                .iter()
+                .any(|l| l.url == "https://www.linkedin.com/in/matej-boxan/")
+        );
+    }
+
+    #[test]
     fn profile_photo_is_top_right_when_wide() {
         let Some(i) = gallery::profile_photo() else {
             return;

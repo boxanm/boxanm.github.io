@@ -348,10 +348,14 @@ pub const LINKS: &[Link] = &[
         label: EMAIL,
         url: "mailto:matej.boxan@norlab.ulaval.ca",
     },
+    Link {
+        key: "LinkedIn",
+        label: "linkedin.com/in/matej-boxan",
+        url: "https://www.linkedin.com/in/matej-boxan/",
+    },
     // Add more profiles here, for example:
     // Link { key: "GitHub",   label: "github.com/<you>",  url: "https://github.com/<you>" },
     // Link { key: "Scholar",  label: "Google Scholar",    url: "https://scholar.google.com/citations?user=<id>" },
-    // Link { key: "LinkedIn", label: "linkedin.com/in/<you>", url: "https://www.linkedin.com/in/<you>" },
 ];
 
 pub const LOCATION: &str = "Quebec City, QC, Canada";
