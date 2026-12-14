@@ -160,36 +160,39 @@ fn draw_mode_switch(buf: &mut Buffer, area: Rect, app: &mut App, t: &Theme) {
     buf.set_string(x, area.y, " ", Style::new());
 }
 
+/// Marker in front of every tab name.
+const TAB_DOT: &str = "•";
+
 fn draw_tabs(buf: &mut Buffer, area: Rect, app: &mut App, t: &Theme) {
     // Pick the most descriptive layout that fits: full names, short names,
-    // numbers only (active tab named), or ‹ prev / next › arrows.
+    // dots only (active tab named), or ‹ prev / next › arrows.
     let width_with = |label: &dyn Fn(usize) -> String| -> u16 {
         (0..TAB_COUNT).map(|i| label(i).width() as u16 + 1).sum()
     };
-    let full = |i: usize| format!(" {} {} ", i + 1, TABS[i].0);
-    let short = |i: usize| format!(" {} {} ", i + 1, TABS[i].1);
+    let full = |i: usize| format!(" {TAB_DOT} {} ", TABS[i].0);
+    let short = |i: usize| format!(" {TAB_DOT} {} ", TABS[i].1);
     let active = app.tab;
-    let numbers = move |i: usize| {
+    let dots = move |i: usize| {
         if i == active {
-            format!(" {} {} ", i + 1, TABS[i].0)
+            full(i)
         } else {
-            format!(" {} ", i + 1)
+            format!(" {TAB_DOT} ")
         }
     };
     let label: Option<&dyn Fn(usize) -> String> = if width_with(&full) <= area.width {
         Some(&full)
     } else if width_with(&short) <= area.width {
         Some(&short)
-    } else if width_with(&numbers) <= area.width {
-        Some(&numbers)
+    } else if width_with(&dots) <= area.width {
+        Some(&dots)
     } else {
         None
     };
 
     let Some(label) = label else {
-        // Arrows: ‹ 5/6 publications ›
+        // Arrows: ‹ • publications ›
         let i = app.tab;
-        let text = format!(" {}/{} {} ", i + 1, TAB_COUNT, TABS[i].0);
+        let text = full(i);
         let mut x = area.x;
         buf.set_string(x, area.y, " ‹ ", Style::new().fg(t.accent));
         app.add_hit(
@@ -236,10 +239,10 @@ fn draw_tabs(buf: &mut Buffer, area: Rect, app: &mut App, t: &Theme) {
             );
         } else {
             let bg = if app.is_hovered(r) { t.surface } else { t.bg };
-            let (num, name) =
-                text.split_at(text.trim_start().find(' ').map_or(text.len(), |p| p + 1));
+            // The dot in the accent color, the name in the text color.
+            let name = text.strip_prefix(&format!(" {TAB_DOT}")).unwrap_or(&text);
             let line = Line::from(vec![
-                Span::styled(num.to_string(), Style::new().fg(t.accent3).bg(bg)),
+                Span::styled(format!(" {TAB_DOT}"), Style::new().fg(t.accent3).bg(bg)),
                 Span::styled(name.to_string(), Style::new().fg(t.fg).bg(bg)),
             ]);
             buf.set_line(x, area.y, &line, r.width);
@@ -533,6 +536,24 @@ mod tests {
                     render(&mut app, w, h);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn tabs_are_marked_with_dots_not_numbers() {
+        // Full names, short names, dots only (active tab named), arrows.
+        for (w, tab, expected) in [
+            (80, 0, " • about   • publications   • gallery "),
+            (30, 0, " • about   • pubs   • pics "),
+            (26, 0, " • about   •   • "),
+            (24, 1, " ‹  • publications  › "),
+        ] {
+            let mut app = App::new(0, false, false);
+            app.tab = tab;
+            let screen = render(&mut app, w, 12);
+            let tabs = screen.lines().nth(1).unwrap();
+            assert!(tabs.contains(expected), "width {w}: {tabs:?}");
+            assert!(!tabs.contains(|c: char| c.is_ascii_digit()), "{tabs:?}");
         }
     }
 
