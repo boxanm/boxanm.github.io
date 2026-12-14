@@ -10,6 +10,7 @@ mod snow;
 mod theme;
 mod ui;
 mod web;
+mod zoom;
 
 use std::{cell::RefCell, error::Error, rc::Rc};
 

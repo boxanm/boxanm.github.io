@@ -8,7 +8,9 @@ WebGL2 backend. Animations use [tachyonfx](https://github.com/ratatui/tachyonfx)
 - Three pages: **about** (bio, interests and email with a profile photo at
   the top right, then the education and experience timelines, with a small
   snowman at the bottom right), **publications** and **gallery**
-  (field-deployment photos with a full-size viewer).
+  (field-deployment photos with a full-size viewer). On touch screens,
+  pinch or double-tap a photo in the viewer to zoom in, and drag to move
+  around it. Spreading two fingers on a photo in the grid opens it zoomed.
 - Keyboard (vim-style), mouse and touch navigation. Links are clickable.
   Touch scrolling follows the finger and glides on after a flick, slowing
   down like a native scroll view; a tap stops the glide.
@@ -85,7 +87,8 @@ What the visitor's browser does:
 - **Only when needed:** nothing is downloaded until the gallery page is open.
   Photos on screen load first. Those within one screen of it load at low
   priority. The viewer also fetches the previous and next photo, and swaps in
-  a larger version of the current one.
+  a larger version of the current one; zoomed in, a larger one still, once the
+  fingers are off the photo.
 
 The first build compiles an AV1 encoder, which takes about a minute and a
 half. Later builds reuse the encoded files.
@@ -124,6 +127,7 @@ renders with the visitor's own monospace fonts.
 | `Enter`, `o` | open the selected link, or view the selected photo |
 | `←/→`, `h/l`, swipe (in the viewer) | previous / next photo |
 | `Esc`, swipe down (in the viewer) | back to the gallery |
+| pinch, double tap (in the viewer) | zoom in / out; drag to move the zoomed photo |
 | `t` | toggle dark ☾ / light ☼ |
 | `s` | toggle snowfall |
 | `?` | help |
@@ -147,6 +151,8 @@ The tests cover:
 - the gallery: every photo has a caption, variant choice per screen density
   and connection, when photos are fetched, the character-art preview, the
   grid layout, and viewer keys and swipes
+- zooming: pinch (also from the grid), double tap, dragging the zoomed photo,
+  which always covers the image area
 - the dark and light themes using only blue accents
 - rendering every page at sizes from 10×4 to 240×70
 
@@ -170,6 +176,7 @@ src/
   ui/timeline.rs     timeline sections (experience / education)
   ui/publications.rs
   ui/gallery.rs      photo grid and viewer
+  zoom.rs            zooming into the viewer's photo (pinch, double tap, drag)
 assets/gallery/      original photos (never published as-is)
 assets/profile.jpeg  profile photo on the about page (same pipeline)
 build.rs             photo pipeline: AVIF/JPEG variants, thumbnails

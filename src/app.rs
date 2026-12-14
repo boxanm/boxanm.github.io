@@ -13,6 +13,7 @@ use crate::{
     kinetic::Kinetic,
     snow::Snow,
     theme::{THEMES, Theme},
+    zoom::{self, Zoom},
 };
 
 /// (full name, short name) of every page, in tab order.
@@ -25,6 +26,15 @@ pub const TAB_COUNT: usize = TABS.len();
 /// The about page, which also holds the email link and profile photo.
 pub const ABOUT_TAB: usize = 0;
 pub const GALLERY_TAB: usize = 2;
+
+/// A touch that moves less than this (CSS px) is a tap.
+const TAP_PX: f64 = 10.0;
+/// Two taps this close in time (ms) and space (px) are a double tap.
+const DOUBLE_TAP_MS: f64 = 350.0;
+const DOUBLE_TAP_PX: f64 = 40.0;
+/// Spreading two fingers on a photo in the grid this much (distance ratio)
+/// opens it in the viewer, where the pinch zooms on.
+const GRID_PINCH_OPENS: f64 = 1.15;
 
 /// What a click on a hit region does.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +56,27 @@ pub enum Action {
     /// Like `CloseViewer`, for clicks on the viewer's empty background (not
     /// shown as clickable).
     Dismiss,
+    /// A click on the photo in the viewer: the next photo. Not for touch
+    /// taps, which zoom with a double tap instead.
+    PhotoClick,
+}
+
+/// A touch gesture on a photo (see `zoom.rs`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Gesture {
+    /// Two fingers on a photo in the gallery grid, `apart` px apart at the
+    /// start. Spreading them opens the photo in the viewer.
+    GridPinch { photo: usize, apart: f64 },
+    /// Two fingers in the viewer: the zoom and their distance when the pinch
+    /// started, and the photo point under their midpoint. `anchor` is set
+    /// once the viewer has been drawn (the pinch may have started in the grid).
+    Pinch {
+        zoom: Zoom,
+        apart: f64,
+        anchor: Option<(f64, f64)>,
+    },
+    /// One finger moving the zoomed photo: where it started, and the zoom then.
+    Pan { from: (f64, f64), zoom: Zoom },
 }
 
 /// Side effects for the browser layer.
@@ -73,6 +104,8 @@ pub struct App {
     pub help: bool,
     /// Photo shown in the viewer (gallery page), if any.
     pub viewer: Option<usize>,
+    /// How far the viewer's photo is zoomed in.
+    pub zoom: Zoom,
     /// Number of gallery photos.
     pub photo_count: usize,
     /// Per photo: milliseconds since its preview first appeared on this visit
@@ -96,6 +129,8 @@ pub struct App {
     /// Photos drawn this frame, and the area they are clipped to.
     pub photo_slots: Vec<PhotoSlot>,
     pub photo_clip: Rect,
+    /// The viewer's photo and its image area, if the viewer was drawn.
+    pub viewer_box: Option<(Rect, Rect)>,
 
     // ── pointer / gestures ──
     pub hover: Option<(u16, u16)>,
@@ -112,6 +147,11 @@ pub struct App {
     /// The current touch stopped a glide, so the click that the browser
     /// sends for it must not also open or select anything.
     pub swallow_click: bool,
+    /// The next click comes from a touch tap.
+    pub touch_click: bool,
+    pub gesture: Option<Gesture>,
+    /// Time and place of the last tap on the viewer's photo (double taps).
+    pub last_tap: Option<(f64, f64, f64)>,
 
     // ── animation ──
     pub snow: Snow,
@@ -133,6 +173,7 @@ impl App {
             snow_on,
             help: false,
             viewer: None,
+            zoom: Zoom::NONE,
             photo_count: gallery::gallery_photos().len(),
             photo_reveal: vec![None; gallery::photos().len()],
             cell_px: (9.0, 18.0),
@@ -145,6 +186,7 @@ impl App {
             body_area: Rect::default(),
             photo_slots: Vec::new(),
             photo_clip: Rect::default(),
+            viewer_box: None,
             hover: None,
             pointer_shown: false,
             wheel_acc: 0.0,
@@ -153,6 +195,9 @@ impl App {
             kinetic: Kinetic::default(),
             glide_px: 0.0,
             swallow_click: false,
+            touch_click: false,
+            gesture: None,
+            last_tap: None,
             snow: Snow::new(0x5EED_CAFE),
             boot_fx: None,
             tab_fx: None,
@@ -252,6 +297,10 @@ impl App {
                 *reveal = Some(f32::INFINITY);
             }
             self.stop_glide();
+            if self.viewer != Some(i) {
+                self.zoom = Zoom::NONE;
+                self.last_tap = None;
+            }
             self.viewer = Some(i);
             self.selected[GALLERY_TAB] = i;
             // Keep the grid underneath in step, for when the viewer closes.
@@ -306,6 +355,8 @@ impl App {
                 self.viewer = None;
                 None
             }
+            Action::PhotoClick if self.zoom.is_zoomed() => None,
+            Action::PhotoClick => self.apply(Action::ViewStep(1)),
         }
     }
 
@@ -424,10 +475,13 @@ impl App {
             MouseEventKind::SingleClick(MouseButton::Left) => {
                 self.boot_fx = None;
                 self.hover = Some((ev.col, ev.row));
+                let from_touch = std::mem::take(&mut self.touch_click);
                 if std::mem::take(&mut self.swallow_click) {
                     return None; // the tap that stopped a glide
                 }
                 match self.hit_at(ev.col, ev.row) {
+                    // A tap on the photo may be half of a double tap (zoom).
+                    Some(Action::PhotoClick) if from_touch => None,
                     Some(action) => {
                         // Clicking inside the help popup only closes it via its own hits.
                         self.apply(action)
@@ -467,47 +521,97 @@ impl App {
         }
     }
 
-    /// A finger touches the screen at `x`, `y` (CSS px) at time `t_ms`.
-    pub fn on_touch_start(&mut self, x: f64, y: f64, t_ms: f64) {
-        // Like a native scroll view, a tap on a gliding page only stops it.
-        self.swallow_click = self.kinetic.press(t_ms, y);
-        self.glide_px = 0.0;
-        self.touch_y = Some(y);
-        self.touch_start = Some((x, y));
+    /// Fingers touch the screen. `touches` are all the fingers now on it, in
+    /// CSS px from the canvas's top-left corner; `t_ms` is the event time.
+    pub fn on_touch_start(&mut self, touches: &[(f64, f64)], t_ms: f64) {
+        self.touch_click = false;
+        match *touches {
+            [] => {}
+            [(x, y)] => {
+                // Like a native scroll view, a tap on a gliding page only
+                // stops it.
+                self.swallow_click = self.kinetic.press(t_ms, y);
+                self.glide_px = 0.0;
+                self.touch_y = Some(y);
+                self.touch_start = Some((x, y));
+                self.gesture = None;
+                self.start_pan((x, y));
+            }
+            [a, b, ..] => self.start_pinch(a, b),
+        }
     }
 
-    pub fn on_touch_move(&mut self, y: f64, t_ms: f64) {
-        if self.viewer.is_some() {
-            return;
+    pub fn on_touch_move(&mut self, touches: &[(f64, f64)], t_ms: f64) {
+        match (touches, self.gesture) {
+            (&[a, b, ..], _) => self.pinch(a, b),
+            (&[(x, y)], Some(Gesture::Pan { from, zoom })) => {
+                if let Some((photo, clip)) = self.viewer_px() {
+                    self.zoom = Zoom {
+                        tx: zoom.tx + x - from.0,
+                        ty: zoom.ty + y - from.1,
+                        ..zoom
+                    }
+                    .clamped(photo, clip);
+                }
+            }
+            (&[(_, y)], _) if self.viewer.is_none() => self.drag_scroll(y, t_ms),
+            _ => {}
         }
+    }
+
+    /// The page follows one finger, row by row.
+    fn drag_scroll(&mut self, y: f64, t_ms: f64) {
+        let Some(prev) = self.touch_y else {
+            return;
+        };
         self.kinetic.track(t_ms, y);
-        if let Some(prev) = self.touch_y {
-            let row = self.row_px();
-            let rows = ((prev - y) / row).trunc();
-            if rows != 0.0 {
-                self.scroll_by(rows as isize);
-                self.touch_y = Some(prev - rows * row);
+        let row = self.row_px();
+        let rows = ((prev - y) / row).trunc();
+        if rows != 0.0 {
+            self.scroll_by(rows as isize);
+            self.touch_y = Some(prev - rows * row);
+        }
+    }
+
+    /// A finger lifted at `lifted`; `touches` are those still on the screen.
+    /// A flick makes the page glide on. In the viewer, a double tap zooms,
+    /// and (unless zoomed in) a horizontal swipe changes the photo and a
+    /// swipe down closes it.
+    pub fn on_touch_end(&mut self, touches: &[(f64, f64)], lifted: (f64, f64), t_ms: f64) {
+        match *touches {
+            [] => {}
+            [p] => {
+                // One finger of a pinch lifted: the other one moves the photo.
+                self.gesture = None;
+                self.start_pan(p);
+                return;
+            }
+            [a, b, ..] => {
+                self.start_pinch(a, b);
+                return;
             }
         }
-    }
-
-    /// End of a touch. A flick makes the page glide on. In the viewer, a
-    /// horizontal swipe changes the photo and a swipe down closes it.
-    pub fn on_touch_end(&mut self, x: f64, y: f64, t_ms: f64) {
+        self.gesture = None;
         self.touch_y = None;
+        // None after a pinch: it was no tap, swipe or flick.
         let Some((sx, sy)) = self.touch_start.take() else {
             return;
         };
-        let (dx, dy) = (x - sx, y - sy);
-        if dx.hypot(dy) > 10.0 {
-            // A drag, not a tap: the browser sends no click for it.
+        let (dx, dy) = (lifted.0 - sx, lifted.1 - sy);
+        let tap = dx.hypot(dy) <= TAP_PX;
+        if tap {
+            self.touch_click = true;
+        } else {
+            // A drag: the browser sends no click for it.
             self.swallow_click = false;
         }
         if self.viewer.is_none() {
             self.kinetic.release(t_ms);
-            return;
-        }
-        if dx.abs() > 40.0 && dx.abs() > 1.5 * dy.abs() {
+        } else if tap {
+            self.viewer_tap(lifted, t_ms);
+        } else if self.zoom.is_zoomed() {
+            // The drag moved the zoomed photo.
+        } else if dx.abs() > 40.0 && dx.abs() > 1.5 * dy.abs() {
             self.apply(Action::ViewStep(if dx < 0.0 { 1 } else { -1 }));
         } else if dy > 80.0 && dy > 1.5 * dx.abs() {
             self.viewer = None;
@@ -519,7 +623,159 @@ impl App {
         self.touch_y = None;
         self.touch_start = None;
         self.swallow_click = false;
+        self.touch_click = false;
+        self.gesture = None;
         self.kinetic.stop();
+    }
+
+    /// One finger on a zoomed photo in the viewer moves it around.
+    fn start_pan(&mut self, from: (f64, f64)) {
+        if self.viewer.is_some() && self.zoom.is_zoomed() {
+            self.gesture = Some(Gesture::Pan {
+                from,
+                zoom: self.zoom,
+            });
+        }
+    }
+
+    /// Two fingers pinch, in the viewer or on a photo in the grid. They do
+    /// not scroll, swipe or tap.
+    fn start_pinch(&mut self, a: (f64, f64), b: (f64, f64)) {
+        self.touch_y = None;
+        self.touch_start = None;
+        self.swallow_click = false;
+        self.stop_glide();
+        let apart = distance(a, b);
+        self.gesture = if self.viewer.is_some() {
+            Some(Gesture::Pinch {
+                zoom: self.zoom,
+                apart,
+                anchor: None,
+            })
+        } else {
+            self.grid_photo_at(midpoint(a, b))
+                .map(|photo| Gesture::GridPinch { photo, apart })
+        };
+        self.pinch(a, b);
+    }
+
+    /// Two fingers at `a` and `b`: the photo point between them stays
+    /// between them, zoomed by how much they spread.
+    fn pinch(&mut self, a: (f64, f64), b: (f64, f64)) {
+        let (mid, apart_now) = (midpoint(a, b), distance(a, b));
+        match self.gesture {
+            Some(Gesture::GridPinch { photo, apart }) => {
+                if apart_now > apart * GRID_PINCH_OPENS {
+                    self.view(photo);
+                    self.gesture = Some(Gesture::Pinch {
+                        zoom: Zoom::NONE,
+                        apart: apart_now,
+                        anchor: None,
+                    });
+                }
+            }
+            Some(Gesture::Pinch {
+                zoom,
+                apart,
+                anchor,
+            }) => {
+                let Some((photo, clip)) = self.viewer_px() else {
+                    return; // not drawn yet
+                };
+                match anchor {
+                    Some(q) if apart > 0.0 => {
+                        let scale = zoom.scale * apart_now / apart;
+                        self.zoom = Zoom::anchored(scale, photo, clip, q, mid);
+                    }
+                    Some(_) => {}
+                    None => {
+                        self.gesture = Some(Gesture::Pinch {
+                            zoom: self.zoom,
+                            apart: apart_now,
+                            anchor: Some(self.zoom.point_at(photo, mid)),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A tap in the viewer. Two quick taps on the photo zoom in there, or
+    /// back out.
+    fn viewer_tap(&mut self, p: (f64, f64), t_ms: f64) {
+        let Some((photo, clip)) = self.viewer_px() else {
+            return;
+        };
+        // Zoomed in, the photo fills the image area.
+        let target = if self.zoom.is_zoomed() { clip } else { photo };
+        if !zoom::contains(target, p) {
+            self.last_tap = None;
+            return;
+        }
+        match self.last_tap.take() {
+            Some((t0, x0, y0))
+                if t_ms - t0 <= DOUBLE_TAP_MS && (p.0 - x0).hypot(p.1 - y0) <= DOUBLE_TAP_PX =>
+            {
+                self.zoom = if self.zoom.is_zoomed() {
+                    Zoom::NONE
+                } else {
+                    let q = Zoom::NONE.point_at(photo, p);
+                    Zoom::anchored(zoom::DOUBLE_TAP_SCALE, photo, clip, q, p)
+                };
+            }
+            _ => self.last_tap = Some((t_ms, p.0, p.1)),
+        }
+    }
+
+    /// The viewer's photo and image area in CSS px, if the viewer was drawn.
+    fn viewer_px(&self) -> Option<(zoom::Box, zoom::Box)> {
+        let (photo, clip) = self.viewer_box.filter(|_| self.viewer.is_some())?;
+        let (cw, ch) = (self.cell_px.0 as f64, self.cell_px.1 as f64);
+        let px = |r: Rect| {
+            [
+                r.x as f64 * cw,
+                r.y as f64 * ch,
+                r.width as f64 * cw,
+                r.height as f64 * ch,
+            ]
+        };
+        Some((px(photo), px(clip)))
+    }
+
+    /// The gallery photo shown in the grid at `p` (CSS px), if any.
+    fn grid_photo_at(&self, p: (f64, f64)) -> Option<usize> {
+        if self.tab != GALLERY_TAB || self.viewer.is_some() || self.help {
+            return None;
+        }
+        let (cw, ch) = (self.cell_px.0 as f64, self.cell_px.1 as f64);
+        if cw <= 0.0 || ch <= 0.0 || p.0 < 0.0 || p.1 < 0.0 {
+            return None;
+        }
+        let (col, row) = ((p.0 / cw) as u16, (p.1 / ch) as u16);
+        if !contains(self.photo_clip, col, row) {
+            return None;
+        }
+        let row = row as i32;
+        self.photo_slots
+            .iter()
+            .find(|s| {
+                !s.prefetch
+                    && s.photo < self.photo_count
+                    && (s.x..s.x.saturating_add(s.w)).contains(&col)
+                    && (s.y..s.y + s.h as i32).contains(&row)
+            })
+            .map(|s| s.photo)
+    }
+
+    /// Zoom at which to download the viewer's photo: the current one, once
+    /// the fingers are off it (not every step of a pinch).
+    pub fn zoom_for_download(&self) -> f64 {
+        if self.gesture.is_some() {
+            1.0
+        } else {
+            self.zoom.scale
+        }
     }
 
     /// Once per frame: advances a glide by `dt_ms`.
@@ -570,6 +826,14 @@ impl App {
             .and_then(|(c, r)| self.hit_at(c, r))
             .is_some_and(|a| !matches!(a, Action::Select(_) | Action::Dismiss))
     }
+}
+
+fn midpoint(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+}
+
+fn distance(a: (f64, f64), b: (f64, f64)) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
 }
 
 fn contains(rect: Rect, col: u16, row: u16) -> bool {
@@ -745,17 +1009,17 @@ mod tests {
     fn swipes_in_the_viewer() {
         let mut app = gallery_app(3);
         app.apply(Action::View(0));
-        app.on_touch_start(300.0, 400.0, 0.0);
-        app.on_touch_end(150.0, 420.0, 100.0);
+        app.on_touch_start(&[(300.0, 400.0)], 0.0);
+        app.on_touch_end(&[], (150.0, 420.0), 100.0);
         assert_eq!(app.viewer, Some(1), "swipe left: next");
-        app.on_touch_start(100.0, 400.0, 0.0);
-        app.on_touch_end(260.0, 380.0, 100.0);
+        app.on_touch_start(&[(100.0, 400.0)], 0.0);
+        app.on_touch_end(&[], (260.0, 380.0), 100.0);
         assert_eq!(app.viewer, Some(0), "swipe right: previous");
-        app.on_touch_start(100.0, 400.0, 0.0);
-        app.on_touch_end(105.0, 405.0, 100.0);
+        app.on_touch_start(&[(100.0, 400.0)], 0.0);
+        app.on_touch_end(&[], (105.0, 405.0), 100.0);
         assert_eq!(app.viewer, Some(0), "a tap is not a swipe");
-        app.on_touch_start(100.0, 300.0, 0.0);
-        app.on_touch_end(110.0, 450.0, 100.0);
+        app.on_touch_start(&[(100.0, 300.0)], 0.0);
+        app.on_touch_end(&[], (110.0, 450.0), 100.0);
         assert_eq!(app.viewer, None, "swipe down: close");
     }
 
@@ -766,12 +1030,12 @@ mod tests {
         app.cell_px = (8.0, 16.0);
         app.max_scroll = 1000;
         let mut t = 0.0;
-        app.on_touch_start(100.0, 800.0, t);
+        app.on_touch_start(&[(100.0, 800.0)], t);
         while t < 96.0 {
             t += 16.0;
-            app.on_touch_move(800.0 - 2.0 * t, t);
+            app.on_touch_move(&[(100.0, 800.0 - 2.0 * t)], t);
         }
-        app.on_touch_end(100.0, 800.0 - 2.0 * t, t + 4.0);
+        app.on_touch_end(&[], (100.0, 800.0 - 2.0 * t), t + 4.0);
         (app, t + 4.0)
     }
 
@@ -780,14 +1044,14 @@ mod tests {
         let mut app = App::new(0, true, true);
         app.cell_px = (8.0, 16.0);
         app.max_scroll = 50;
-        app.on_touch_start(100.0, 500.0, 0.0);
-        app.on_touch_move(500.0 - 16.0 * 3.0 - 5.0, 300.0);
+        app.on_touch_start(&[(100.0, 500.0)], 0.0);
+        app.on_touch_move(&[(100.0, 500.0 - 16.0 * 3.0 - 5.0)], 300.0);
         assert_eq!(app.scroll[0], 3, "three rows up: three rows down the page");
-        app.on_touch_move(500.0 - 16.0 * 4.0, 600.0);
+        app.on_touch_move(&[(100.0, 500.0 - 16.0 * 4.0)], 600.0);
         assert_eq!(app.scroll[0], 4, "the part-row carried over");
-        app.on_touch_move(500.0 - 16.0 * 2.0, 900.0);
+        app.on_touch_move(&[(100.0, 500.0 - 16.0 * 2.0)], 900.0);
         assert_eq!(app.scroll[0], 2);
-        app.on_touch_end(100.0, 500.0 - 16.0 * 2.0, 1000.0);
+        app.on_touch_end(&[], (100.0, 500.0 - 16.0 * 2.0), 1000.0);
         app.tick(16.0);
         assert_eq!(app.scroll[0], 2, "a slow drag does not glide");
     }
@@ -834,8 +1098,8 @@ mod tests {
             alt: false,
             shift: false,
         };
-        app.on_touch_start(100.0, 300.0, t + 40.0);
-        app.on_touch_end(100.0, 300.0, t + 120.0);
+        app.on_touch_start(&[(100.0, 300.0)], t + 40.0);
+        app.on_touch_end(&[], (100.0, 300.0), t + 120.0);
         let stopped = app.scroll[0];
         app.tick(16.0);
         assert_eq!(app.scroll[0], stopped, "stopped");
@@ -843,8 +1107,8 @@ mod tests {
         assert_eq!(app.on_mouse(&tap), Some(Cmd::Open("u".into())));
 
         // On a page at rest, a tap clicks.
-        app.on_touch_start(100.0, 300.0, t + 500.0);
-        app.on_touch_end(100.0, 300.0, t + 560.0);
+        app.on_touch_start(&[(100.0, 300.0)], t + 500.0);
+        app.on_touch_end(&[], (100.0, 300.0), t + 560.0);
         assert_eq!(app.on_mouse(&tap), Some(Cmd::Open("u".into())));
     }
 
@@ -882,6 +1146,127 @@ mod tests {
         assert_eq!(app.viewer, None);
         app.apply(Action::ViewStep(1));
         assert_eq!(app.viewer, None);
+    }
+
+    /// The viewer open on photo 0 of 3, drawn with 10 × 20 px cells: the
+    /// photo is 400 × 300 px at (0, 200), in an image area 400 × 600 px at
+    /// (0, 100).
+    fn viewer_app() -> App {
+        let mut app = gallery_app(3);
+        app.apply(Action::View(0));
+        app.cell_px = (10.0, 20.0);
+        app.viewer_box = Some((Rect::new(0, 10, 40, 15), Rect::new(0, 5, 40, 30)));
+        app
+    }
+
+    fn click(col: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind: MouseEventKind::SingleClick(MouseButton::Left),
+            col,
+            row,
+            ctrl: false,
+            alt: false,
+            shift: false,
+        }
+    }
+
+    #[test]
+    fn pinching_zooms_the_photo_around_the_fingers() {
+        let mut app = viewer_app();
+        app.on_touch_start(&[(150.0, 350.0)], 0.0);
+        app.on_touch_start(&[(150.0, 350.0), (250.0, 350.0)], 10.0);
+        app.on_touch_move(&[(100.0, 350.0), (300.0, 350.0)], 50.0);
+        assert_eq!(app.zoom.scale, 2.0, "fingers twice as far apart");
+        let photo = [0.0, 200.0, 400.0, 300.0];
+        let under = app.zoom.point_at(photo, (200.0, 350.0));
+        assert!((under.0 - 200.0).abs() < 1e-9 && (under.1 - 150.0).abs() < 1e-9);
+        assert_eq!(
+            app.zoom_for_download(),
+            1.0,
+            "sharper photo after the pinch"
+        );
+
+        // One finger lifts; the other moves the photo.
+        app.on_touch_end(&[(300.0, 350.0)], (100.0, 350.0), 60.0);
+        let before = app.zoom;
+        app.on_touch_move(&[(250.0, 340.0)], 80.0);
+        assert_eq!(app.zoom.tx, before.tx - 50.0);
+        app.on_touch_end(&[], (250.0, 340.0), 90.0);
+        assert_eq!(app.viewer, Some(0), "not a swipe");
+        assert_eq!(app.zoom_for_download(), 2.0);
+
+        // Zoomed in, a swipe moves the photo instead of changing it.
+        app.on_touch_start(&[(300.0, 300.0)], 200.0);
+        app.on_touch_move(&[(150.0, 300.0)], 220.0);
+        app.on_touch_end(&[], (150.0, 300.0), 230.0);
+        assert_eq!(app.viewer, Some(0));
+
+        // Another photo starts unzoomed.
+        app.on_key(&key(KeyCode::Right));
+        assert_eq!((app.viewer, app.zoom), (Some(1), Zoom::NONE));
+    }
+
+    #[test]
+    fn double_tap_zooms_in_and_back_out() {
+        let mut app = viewer_app();
+        app.add_hit(Rect::new(0, 10, 40, 15), Action::PhotoClick);
+        let tap = |app: &mut App, t: f64| {
+            app.on_touch_start(&[(200.0, 350.0)], t);
+            app.on_touch_end(&[], (202.0, 351.0), t + 60.0);
+            app.on_mouse(&click(20, 17))
+        };
+        assert_eq!(tap(&mut app, 0.0), None);
+        assert_eq!(app.viewer, Some(0), "a tap on the photo does not step");
+        assert!(!app.zoom.is_zoomed());
+        tap(&mut app, 200.0);
+        assert_eq!(app.zoom.scale, zoom::DOUBLE_TAP_SCALE);
+        tap(&mut app, 1000.0);
+        tap(&mut app, 1200.0);
+        assert_eq!(app.zoom, Zoom::NONE, "double tap again: back out");
+
+        // Too slow for a double tap.
+        tap(&mut app, 2000.0);
+        tap(&mut app, 2500.0);
+        assert!(!app.zoom.is_zoomed());
+
+        // A mouse click on the photo still shows the next one.
+        app.on_mouse(&click(20, 17));
+        assert_eq!(app.viewer, Some(1));
+    }
+
+    #[test]
+    fn spreading_two_fingers_on_a_grid_photo_opens_and_zooms_it() {
+        let mut app = gallery_app(3);
+        app.cell_px = (10.0, 20.0);
+        app.photo_clip = Rect::new(0, 5, 40, 30);
+        app.photo_slots = vec![PhotoSlot {
+            photo: 1,
+            x: 0,
+            y: 10,
+            w: 40,
+            h: 15,
+            prefetch: false,
+        }];
+        app.on_touch_start(&[(150.0, 300.0), (250.0, 300.0)], 0.0);
+        app.on_touch_move(&[(148.0, 300.0), (253.0, 300.0)], 16.0);
+        assert_eq!(app.viewer, None, "a small wobble does nothing");
+        app.on_touch_move(&[(130.0, 300.0), (270.0, 300.0)], 32.0);
+        assert_eq!(app.viewer, Some(1));
+        // The viewer is drawn, then the pinch zooms on from there.
+        app.viewer_box = Some((Rect::new(0, 10, 40, 15), Rect::new(0, 5, 40, 30)));
+        app.on_touch_move(&[(130.0, 300.0), (270.0, 300.0)], 48.0);
+        app.on_touch_move(&[(60.0, 300.0), (340.0, 300.0)], 64.0);
+        assert_eq!(app.zoom.scale, 2.0);
+        app.on_touch_end(&[(340.0, 300.0)], (60.0, 300.0), 80.0);
+        app.on_touch_end(&[], (340.0, 300.0), 90.0);
+        assert_eq!(app.scroll[GALLERY_TAB], 0, "pinching does not scroll");
+        assert!(!app.kinetic.gliding());
+
+        // Two fingers off the photos neither open nor zoom anything.
+        let mut app = gallery_app(3);
+        app.on_touch_start(&[(150.0, 30.0), (250.0, 30.0)], 0.0);
+        app.on_touch_move(&[(50.0, 30.0), (350.0, 30.0)], 16.0);
+        assert_eq!((app.viewer, app.zoom), (None, Zoom::NONE));
     }
 
     #[test]

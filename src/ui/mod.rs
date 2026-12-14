@@ -75,6 +75,8 @@ pub fn draw(f: &mut Frame, app: &mut App, dt_ms: u32) {
     doc::render_doc(buf, body, &page, app, theme);
     if app.tab == GALLERY_TAB && app.viewer.is_some() {
         gallery::draw_viewer(buf, body, app, theme);
+    } else {
+        app.viewer_box = None;
     }
     gallery::update_reveal(app, app.frame_ms);
     gallery::paint_photos(buf, app);
@@ -399,10 +401,12 @@ fn draw_help(buf: &mut Buffer, area: Rect, app: &mut App, t: &Theme) {
         ("", "appearance"),
         ("t", "toggle dark ☾ / light ☼"),
         ("s", "toggle snowfall"),
-        ("", "mouse"),
+        ("", "mouse & touch"),
         ("click", "tabs, links, entries, photos"),
         ("wheel", "scroll"),
         ("swipe", "photos (viewer)"),
+        ("pinch", "zoom a photo"),
+        ("double tap", "zoom in / out (viewer)"),
     ];
     let w = 46.min(area.width.saturating_sub(2));
     let h = (rows.len() as u16 + 4).min(area.height.saturating_sub(2));

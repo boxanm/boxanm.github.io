@@ -10,6 +10,9 @@
 //!   The browser takes the first format it supports.
 //! - **Size and timing:** see `gallery.rs`. A photo only ever upgrades to a
 //!   larger variant (e.g. when opened in the viewer), never downgrades.
+//! - **Zoom:** the viewer's photo is scaled and moved with a CSS transform
+//!   (`zoom.rs`), clipped to the image area. Once the fingers are off it, a
+//!   sharper variant is fetched for the zoomed size.
 //! - **Reveal:** a photo stays transparent (the character art shows through,
 //!   going from coarse blocks to full detail) until it has loaded *and* its
 //!   preview has been on screen for `gallery::PHOTO_AFTER_MS`. Then it fades
@@ -24,6 +27,7 @@ use crate::{
     app::App,
     gallery::{self, Fetch, Photo},
     web::TERM_ID,
+    zoom::Zoom,
 };
 
 pub struct Overlay {
@@ -56,6 +60,8 @@ struct PhotoEl {
     ready: bool,
     /// left, top, width, height (CSS px, relative to the root).
     pos: [f64; 4],
+    /// Zoom applied as a CSS transform (only in the viewer).
+    zoom: Zoom,
 }
 
 impl Overlay {
@@ -151,7 +157,10 @@ impl Overlay {
             let Some(el) = self.el(slot.photo, photo) else {
                 continue;
             };
-            let need = gallery::cover_width(pos[2], pos[3], photo.aspect()) * dpr;
+            let mut need = gallery::cover_width(pos[2], pos[3], photo.aspect()) * dpr;
+            if !slot.prefetch && app.viewer == Some(slot.photo) {
+                need *= app.zoom_for_download();
+            }
             let width = gallery::pick_width(photo.data.widths, need);
             if width > el.width {
                 el.request(photo, width, fetch == Fetch::Now);
@@ -176,6 +185,14 @@ impl Overlay {
                     "visibility",
                     if visible { "visible" } else { "hidden" },
                 );
+            }
+            let zoom = match app.viewer {
+                Some(v) if v == i => app.zoom,
+                _ => Zoom::NONE,
+            };
+            if el.zoom != zoom {
+                el.zoom = zoom;
+                set_style(&el.pic, "transform", &zoom.css());
             }
             if !el.loaded && el.width > 0 && el.img.complete() && el.img.natural_width() > 0 {
                 el.loaded = true;
@@ -220,6 +237,7 @@ impl PhotoEl {
             loaded: false,
             ready: false,
             pos: [f64::NAN; 4],
+            zoom: Zoom::NONE,
         })
     }
 

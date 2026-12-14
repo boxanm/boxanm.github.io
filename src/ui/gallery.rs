@@ -22,6 +22,7 @@ use crate::{
     app::{Action, App},
     gallery::{self, PhotoSlot},
     theme::Theme,
+    zoom::Zoom,
 };
 
 /// Columns between tiles.
@@ -157,11 +158,13 @@ fn caption_lines(caption: &str, width: usize, t: &Theme) -> Vec<Line<'static>> {
 }
 
 /// The viewer: covers the page body with one photo, as large as fits, its
-/// caption, and previous / next / close controls.
+/// caption, and previous / next / close controls. The photo can be zoomed
+/// (`zoom.rs`); the title then shows by how much.
 pub fn draw_viewer(buf: &mut Buffer, body: Rect, app: &mut App, t: &Theme) {
     let photos = gallery::gallery_photos();
     let Some(i) = app.viewer.filter(|&i| i < photos.len()) else {
         app.viewer = None;
+        app.viewer_box = None;
         return;
     };
     let n = photos.len();
@@ -173,19 +176,27 @@ pub fn draw_viewer(buf: &mut Buffer, body: Rect, app: &mut App, t: &Theme) {
     app.add_hit(body, Action::Dismiss);
     app.photo_slots.clear();
 
+    let mut title = vec![
+        Span::styled(
+            " photo ",
+            Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!("{}/{n} ", i + 1), Style::new().fg(t.dim)),
+    ];
+    if app.zoom.is_zoomed() {
+        title.push(Span::styled(
+            format!("· {:.1}× ", app.zoom.scale),
+            Style::new().fg(t.dim),
+        ));
+    }
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(t.accent))
-        .title(Line::from(vec![
-            Span::styled(
-                " photo ",
-                Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(format!("{}/{n} ", i + 1), Style::new().fg(t.dim)),
-        ]));
+        .title(Line::from(title));
     let inner = block.inner(body);
     block.render(body, buf);
     if inner.width < 6 || inner.height < 4 {
+        app.viewer_box = None;
         return;
     }
 
@@ -200,6 +211,12 @@ pub fn draw_viewer(buf: &mut Buffer, body: Rect, app: &mut App, t: &Theme) {
     let img_area = img_area.inner(Margin::new(1, 0));
 
     let rect = gallery::fit(img_area, photo.aspect(), cell_aspect);
+    // At a new size (the window was resized or turned) the photo starts
+    // unzoomed: the zoom was relative to the old one.
+    if app.viewer_box.is_some_and(|b| b != (rect, img_area)) {
+        app.zoom = Zoom::NONE;
+    }
+    app.viewer_box = Some((rect, img_area));
     app.photo_clip = img_area;
     app.photo_slots.push(slot(i, rect, false));
     // Download the neighbours too, so stepping through is instant.
@@ -209,7 +226,9 @@ pub fn draw_viewer(buf: &mut Buffer, body: Rect, app: &mut App, t: &Theme) {
             app.photo_slots.push(slot(j, r, true));
         }
     }
-    app.add_hit(rect, Action::ViewStep(1));
+    // Zoomed in, the photo fills the image area.
+    let photo_area = if app.zoom.is_zoomed() { img_area } else { rect };
+    app.add_hit(photo_area, Action::PhotoClick);
 
     for (k, line) in caption.iter().enumerate() {
         let w = (line.width() as u16).min(caption_area.width);

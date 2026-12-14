@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use ratzilla::event::KeyEvent;
 use wasm_bindgen::{JsCast, closure::Closure};
-use web_sys::{HtmlElement, KeyboardEvent, TouchEvent, WheelEvent, Window};
+use web_sys::{Element, HtmlElement, KeyboardEvent, TouchEvent, TouchList, WheelEvent, Window};
 
 use crate::{
     app::{ABOUT_TAB, App, Cmd, TABS},
@@ -178,7 +178,21 @@ fn listen<E: wasm_bindgen::convert::FromWasmAbi + 'static>(
     cb.forget();
 }
 
-/// Keyboard on `window` (so no focus is needed), plus wheel and touch scroll.
+/// Positions of the touches in `list`, in CSS px from the canvas's top-left
+/// corner.
+fn touch_points(list: &TouchList, canvas: &Option<Element>) -> Vec<(f64, f64)> {
+    let (left, top) = canvas.as_ref().map_or((0.0, 0.0), |c| {
+        let r = c.get_bounding_client_rect();
+        (r.left(), r.top())
+    });
+    (0..list.length())
+        .filter_map(|i| list.get(i))
+        .map(|t| (t.client_x() as f64 - left, t.client_y() as f64 - top))
+        .collect()
+}
+
+/// Keyboard on `window` (so no focus is needed), plus wheel and touch
+/// (scrolling, swipes, and zooming photos).
 pub fn install_input(app: Rc<RefCell<App>>) {
     let a = app.clone();
     listen("keydown", move |e: KeyboardEvent| {
@@ -208,27 +222,30 @@ pub fn install_input(app: Rc<RefCell<App>>) {
         a.borrow_mut().on_wheel(e.delta_y() * scale);
     });
 
-    // Touch: the event's own time stamp (same clock as `now_ms`) measures
-    // the flick speed for momentum scrolling.
-    let a = app.clone();
+    // Touch: positions relative to the canvas (zooming needs to know which
+    // part of a photo is under the fingers), and the event's own time stamp
+    // (same clock as `now_ms`), which measures a flick's speed.
+    let canvas = window()
+        .document()
+        .and_then(|d| d.query_selector("canvas").ok().flatten());
+    let (a, c) = (app.clone(), canvas.clone());
     listen("touchstart", move |e: TouchEvent| {
-        if let Some(t) = e.touches().get(0) {
-            a.borrow_mut()
-                .on_touch_start(t.client_x() as f64, t.client_y() as f64, e.time_stamp());
-        }
+        let touches = touch_points(&e.touches(), &c);
+        a.borrow_mut().on_touch_start(&touches, e.time_stamp());
     });
-    let a = app.clone();
+    let (a, c) = (app.clone(), canvas.clone());
     listen("touchmove", move |e: TouchEvent| {
-        if let Some(t) = e.touches().get(0) {
-            a.borrow_mut()
-                .on_touch_move(t.client_y() as f64, e.time_stamp());
-        }
+        let touches = touch_points(&e.touches(), &c);
+        a.borrow_mut().on_touch_move(&touches, e.time_stamp());
     });
-    let a = app.clone();
+    let (a, c) = (app.clone(), canvas);
     listen("touchend", move |e: TouchEvent| {
         let mut app = a.borrow_mut();
-        match e.changed_touches().get(0) {
-            Some(t) => app.on_touch_end(t.client_x() as f64, t.client_y() as f64, e.time_stamp()),
+        match touch_points(&e.changed_touches(), &c).first() {
+            Some(&lifted) => {
+                let touches = touch_points(&e.touches(), &c);
+                app.on_touch_end(&touches, lifted, e.time_stamp());
+            }
             None => app.on_touch_cancel(),
         }
     });

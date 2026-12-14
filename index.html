@@ -95,6 +95,8 @@
         display: block;
         visibility: hidden;
         opacity: 0;
+        /* The viewer's zoom is a transform from the top-left corner (src/zoom.rs). */
+        transform-origin: 0 0;
       }
       #photos picture.ready {
         opacity: 1;
