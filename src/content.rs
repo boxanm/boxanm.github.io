@@ -101,10 +101,6 @@ pub const FACTS: &[Fact] = &[
         key: "Languages",
         value: "Czech (native), English (proficient), French (advanced)",
     },
-    Fact {
-        key: "Scholarships",
-        value: "IID, Mitacs",
-    },
 ];
 
 // ──────────────────────────── experience ────────────────────────────
